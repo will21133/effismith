@@ -1,0 +1,137 @@
+// Project format of Effismith (.effismith, JSON) and the changes that can be applied to it.
+import { z } from 'zod';
+
+export const APP_VERSION = '0.1.0';
+export const FILE_EXT = '.effismith';
+
+/** An error whose message is meant for the user (English and Chinese). */
+export class UserError extends Error {
+  zh?: string;
+  status?: number;
+  constructor(message: string, zh?: string) {
+    super(message);
+    this.zh = zh;
+  }
+}
+
+const name = z.string().min(1).max(200);
+export const columnSchema = z.object({ name, values: z.array(z.union([z.number(), z.string().max(500), z.null()])).max(20000) });
+export type Column = z.infer<typeof columnSchema>;
+export const dataSchema = z.object({ source: z.string().max(300).default(''), columns: z.array(columnSchema).max(200) });
+export type Data = z.infer<typeof dataSchema>;
+
+export const rolesSchema = z.object({
+  /** Column with the names of the units (firms, provinces, banks …) */
+  unit: name.nullable().default(null),
+  period: name.nullable().default(null),
+  inputs: z.array(name).max(30).default([]),
+  outputs: z.array(name).max(30).default([]),
+  /** Undesirable outputs: less is better (emissions, bad loans) */
+  bads: z.array(name).max(10).default([]),
+  /** Circumstances that may explain efficiency: second-stage regression, three-stage DEA */
+  env: z.array(name).max(30).default([]),
+});
+export type Roles = z.infer<typeof rolesSchema>;
+
+export const optionsSchema = z.object({
+  measure: z.enum(['radial', 'sbm']).default('radial'),
+  orientation: z.enum(['in', 'out', 'non']).default('in'),
+  rts: z.enum(['crs', 'vrs', 'nirs', 'ndrs']).default('vrs'),
+  super: z.boolean().default(false),
+  /** With several periods: a frontier for each, or one for all */
+  frontier: z.enum(['period', 'pooled']).default('period'),
+  /** Malmquist index against neighbouring periods or one global frontier */
+  index: z.enum(['adjacent', 'global']).default('adjacent'),
+  bootstrap: z.number().int().min(0).max(5000).default(0),
+  seed: z.number().int().min(1).max(2147483646).default(20260101),
+  second: z.enum(['tobit', 'ols']).default('tobit'),
+});
+export type Options = z.infer<typeof optionsSchema>;
+
+export const projectSchema = z.object({
+  app: z.literal('effismith'),
+  format: z.number().int().default(1),
+  version: z.string().default(APP_VERSION),
+  name: z.string().min(1).max(200),
+  notes: z.string().max(100000).default(''),
+  data: dataSchema.nullable().default(null),
+  roles: rolesSchema.prefault({}),
+  options: optionsSchema.prefault({}),
+  /** Rows (from 0) left out by hand, with the reason */
+  omit: z.array(z.object({ row: z.number().int().min(0), why: z.string().max(500).default('') })).max(1000).default([]),
+});
+export type Project = z.infer<typeof projectSchema>;
+
+export const emptyProject = (n = 'New project'): Project => projectSchema.parse({ app: 'effismith', name: n });
+
+/** Forget columns that are gone, so that a damaged or changed file still opens. */
+function repair(p: Project): Project {
+  const has = new Set(p.data?.columns.map((c) => c.name) ?? []);
+  const r = p.roles;
+  const seen = new Set<string>();
+  const one = (c: string | null) => (c !== null && has.has(c) && !seen.has(c) ? (seen.add(c), c) : null);
+  const many = (l: string[]) => l.filter((c) => has.has(c) && !seen.has(c) && seen.add(c));
+  const roles = { unit: one(r.unit), period: one(r.period), inputs: many(r.inputs), outputs: many(r.outputs), bads: many(r.bads), env: many(r.env) };
+  const rows = p.data?.columns[0]?.values.length ?? 0;
+  const omit = p.omit.filter((o) => o.row < rows);
+  // Proportional measures need a direction
+  const options = p.options.measure === 'radial' && p.options.orientation === 'non' ? { ...p.options, orientation: 'in' as const } : p.options;
+  const same = JSON.stringify(roles) === JSON.stringify(r) && omit.length === p.omit.length && options === p.options;
+  return same ? p : { ...p, roles, omit, options };
+}
+
+export function parseProject(raw: unknown): Project {
+  if (raw && typeof raw === 'object' && (raw as any).app && (raw as any).app !== 'effismith') throw new UserError('This is not an Effismith project.', '这不是 Effismith 项目。');
+  if (raw && typeof raw === 'object' && Number((raw as any).format) > 1) throw new UserError('This project was made with a newer version of Effismith.', '这个项目由更新版本的 Effismith 创建。');
+  const r = projectSchema.safeParse(raw);
+  if (!r.success) {
+    const i = r.error.issues[0];
+    throw new UserError(`The project is not valid (${i?.path.join('.')}: ${i?.message}).`, `项目内容无效（${i?.path.join('.')}：${i?.message}）。`);
+  }
+  return repair(r.data);
+}
+
+// ---------- Changes ----------
+
+export const changeSchema = z.object({
+  name: z.string().min(1).max(200).optional(),
+  notes: z.string().max(100000).optional(),
+  data: dataSchema.nullable().optional(),
+  roles: rolesSchema.partial().optional(),
+  options: optionsSchema.partial().optional(),
+  omit: projectSchema.shape.omit.unwrap().optional(),
+});
+export type Change = z.infer<typeof changeSchema>;
+export const isEmptyChange = (c: Change) => !Object.values(c).some((v) => v !== undefined);
+
+/** Apply a change; returns the new project and the change that undoes it. */
+export function applyChange(p: Project, c: Change): { project: Project; inverse: Change } {
+  const next: Project = { ...p };
+  const inverse: Change = {};
+  for (const k of ['name', 'notes', 'data', 'omit'] as const)
+    if (c[k] !== undefined) {
+      (inverse as any)[k] = p[k];
+      (next as any)[k] = c[k];
+    }
+  if (c.roles) {
+    inverse.roles = p.roles;
+    // A column has one role: taking it here frees it elsewhere
+    const taken = new Set(Object.values(c.roles).flat().filter((v): v is string => typeof v === 'string'));
+    const r = { ...p.roles };
+    for (const k of ['unit', 'period'] as const) if (r[k] && taken.has(r[k]!)) r[k] = null;
+    for (const k of ['inputs', 'outputs', 'bads', 'env'] as const) r[k] = r[k].filter((v) => !taken.has(v));
+    next.roles = { ...r, ...c.roles } as Roles;
+  }
+  if (c.options) {
+    inverse.options = p.options;
+    next.options = { ...p.options, ...c.options };
+  }
+  const project = repair(next);
+  // What repair dropped must come back with undo
+  if (project !== next) {
+    if (!inverse.roles && project.roles !== next.roles) inverse.roles = p.roles;
+    if (!inverse.omit && project.omit !== next.omit) inverse.omit = p.omit;
+    if (!inverse.options && project.options !== next.options) inverse.options = p.options;
+  }
+  return { project, inverse };
+}

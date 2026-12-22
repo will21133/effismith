@@ -1,0 +1,299 @@
+// From a project to results: checks of the data, efficiency, change over time, explanations and three-stage DEA.
+import { UserError, type Options, type Project } from './model.ts';
+import { geomean, malmquist, scaleEfficiency, scores, type Change, type Model, type Scale, type Score, type Unit } from './dea.ts';
+import { bootstrap, ols, stochasticFrontier, tobit, type Boot, type Frontier, type Ols, type Tobit } from './stats.ts';
+
+export interface Note {
+  level: 'warn' | 'info';
+  code: string;
+  en: string;
+  zh: string;
+}
+export interface Row {
+  /** Row of the data, from 0 */
+  row: number;
+  unit: string;
+  period: string;
+  q: Unit;
+  env: number[];
+}
+export interface Prepared {
+  rows: Row[];
+  periods: string[];
+  /** Rows without a complete set of numbers */
+  dropped: number[];
+  notes: Note[];
+}
+
+const list = (l: string[], n = 6) => (l.length > n ? `${l.slice(0, n).join(', ')} …` : l.join(', '));
+
+/** Rows that can be used, with the problems a careful analyst would look for. */
+export function prepare(p: Project): Prepared {
+  const d = p.data;
+  if (!d) throw new UserError('Import data first.', '请先导入数据。');
+  const { roles } = p;
+  if (!roles.inputs.length || !roles.outputs.length) throw new UserError('Choose at least one input and one output.', '请至少各选一个投入和一个产出。');
+  const col = (n: string) => d.columns.find((c) => c.name === n)!.values;
+  const n = d.columns[0]?.values.length ?? 0;
+  const used = [...roles.inputs, ...roles.outputs, ...roles.bads];
+  const quant = [...used, ...roles.env];
+  for (const c of quant) {
+    const t = col(c).find((v) => typeof v === 'string' && v.trim() !== '');
+    if (t !== undefined) throw new UserError(`${c} contains text (“${String(t).slice(0, 40)}”), so it cannot be used as a quantity.`, `${c} 里有文字（“${String(t).slice(0, 40)}”），不能作为数量使用。`);
+  }
+  const omit = new Set(p.omit.map((o) => o.row));
+  const names = roles.unit ? col(roles.unit) : null;
+  const times = roles.period ? col(roles.period) : null;
+  const rows: Row[] = [];
+  const dropped: number[] = [];
+  const notes: Note[] = [];
+  const num = (c: string, i: number) => {
+    const v = col(c)[i];
+    return typeof v === 'number' && Number.isFinite(v) ? v : NaN;
+  };
+  for (let i = 0; i < n; i++) {
+    if (omit.has(i)) continue;
+    const g = (l: string[]) => l.map((c) => num(c, i));
+    const q = { x: g(roles.inputs), y: g(roles.outputs), b: g(roles.bads) };
+    if ([...q.x, ...q.y, ...q.b].some(Number.isNaN) || (times && (times[i] === null || times[i] === ''))) {
+      dropped.push(i);
+      continue;
+    }
+    rows.push({ row: i, unit: names && names[i] !== null && names[i] !== '' ? String(names[i]) : `#${i + 1}`, period: times ? String(times[i]) : '', q, env: g(roles.env) });
+  }
+  for (const [k, c] of used.entries()) {
+    const neg = rows.filter((r) => [...r.q.x, ...r.q.y, ...r.q.b][k] < 0);
+    if (neg.length) throw new UserError(`${c} has negative values (${list(neg.map((r) => r.unit))}). DEA needs quantities of zero or more: use another indicator, or rescale it and say so.`, `${c} 有负值（${list(neg.map((r) => r.unit))}）。DEA 要求数值不小于 0：请换一个指标，或做平移处理并在文中说明。`);
+  }
+  if (rows.length < 3) throw new UserError('At least three units with complete numbers are needed.', '至少需要三个数据完整的单元。');
+  const noInput = rows.filter((r) => r.q.x.every((v) => v === 0));
+  if (noInput.length) throw new UserError(`${list(noInput.map((r) => r.unit))}: all inputs are zero.`, `${list(noInput.map((r) => r.unit))} 的所有投入都为 0。`);
+  const noOut = rows.filter((r) => r.q.y.every((v) => v === 0));
+  if (noOut.length) throw new UserError(`${list(noOut.map((r) => r.unit))}: all outputs are zero.`, `${list(noOut.map((r) => r.unit))} 的所有产出都为 0。`);
+  const periods = [...new Set(rows.map((r) => r.period))].sort((a, b) => (Number.isFinite(Number(a)) && Number.isFinite(Number(b)) ? Number(a) - Number(b) : a.localeCompare(b)));
+  // The same unit twice in a period
+  const seen = new Map<string, number>();
+  for (const r of rows) seen.set(`${r.period}\u0000${r.unit}`, (seen.get(`${r.period}\u0000${r.unit}`) ?? 0) + 1);
+  const twice = [...seen].filter(([, c]) => c > 1).map(([k]) => k.split('\u0000')[1]);
+  if (twice.length) notes.push({ level: 'warn', code: 'twice', en: `${list([...new Set(twice)])} ${twice.length > 1 ? 'appear' : 'appears'} more than once${times ? ' in the same period' : ''}.${times ? '' : ' If the rows are years, choose the period column.'}`, zh: `${list([...new Set(twice)])} ${times ? '在同一时期' : ''}出现了不止一次。${times ? '' : '如果各行是不同年份，请指定时期列。'}` });
+  if (dropped.length) notes.push({ level: 'warn', code: 'dropped', en: `${dropped.length} row${dropped.length > 1 ? 's were' : ' was'} left out because a number is missing (row ${list(dropped.map((i) => String(i + 1)))}).`, zh: `有 ${dropped.length} 行因缺少数值未使用（第 ${list(dropped.map((i) => String(i + 1)))} 行）。` });
+  const per = p.options.frontier === 'pooled' ? rows.length : Math.min(...periods.map((t) => rows.filter((r) => r.period === t).length));
+  const m = roles.inputs.length;
+  const s = roles.outputs.length + roles.bads.length;
+  const need = Math.max(m * s, 3 * (m + s));
+  if (per < need) notes.push({ level: 'warn', code: 'few', en: `Few units for so many indicators: ${per} units on a frontier, ${m} inputs and ${s} outputs. The usual rule asks for at least ${need}. With too few, many units look efficient only because nothing comparable exists.`, zh: `相对于指标数，单元偏少：每个前沿面 ${per} 个单元，${m} 个投入、${s} 个产出。常用规则要求至少 ${need} 个。单元太少时，很多单元显得有效只是因为没有可比对象。` });
+  const zeros = used.filter((c) => rows.some((r) => num(c, r.row) === 0));
+  if (zeros.length) notes.push({ level: p.options.measure === 'sbm' ? 'warn' : 'info', code: 'zeros', en: `${list(zeros)} ${zeros.length > 1 ? 'contain' : 'contains'} zeros. Check that they are real and not missing values${p.options.measure === 'sbm' ? '; SBM leaves them out of the average' : ''}.`, zh: `${list(zeros)} 中有 0。请确认是真实的 0 而不是缺失值${p.options.measure === 'sbm' ? '；SBM 计算平均时会略去它们' : ''}。` });
+  // More input should go with more output
+  const cor = (a: number[], b: number[]) => {
+    const ma = a.reduce((x, y) => x + y, 0) / a.length;
+    const mb = b.reduce((x, y) => x + y, 0) / b.length;
+    let u = 0;
+    let v = 0;
+    let w = 0;
+    a.forEach((x, i) => ((u += (x - ma) * (b[i] - mb)), (v += (x - ma) ** 2), (w += (b[i] - mb) ** 2)));
+    return v && w ? u / Math.sqrt(v * w) : 0;
+  };
+  const wrong: string[] = [];
+  roles.inputs.forEach((a, i) => roles.outputs.forEach((b, j) => { const c = cor(rows.map((r) => r.q.x[i]), rows.map((r) => r.q.y[j])); if (c < -0.1) wrong.push(`${a} – ${b} (r = ${c.toFixed(2)})`); }));
+  if (wrong.length) notes.push({ level: 'warn', code: 'sign', en: `Negative correlation between an input and an output: ${list(wrong, 4)}. DEA assumes that more input allows more output; check the choice of indicators.`, zh: `投入与产出负相关：${list(wrong, 4)}。DEA 假设投入越多产出越多，请检查指标选择。` });
+  if (roles.bads.length && p.options.measure === 'radial') notes.push({ level: 'info', code: 'bads', en: `In the proportional model ${list(roles.bads)} ${roles.bads.length > 1 ? 'are' : 'is'} treated as an input (less is better). SBM handles undesirable outputs directly.`, zh: `径向模型把 ${list(roles.bads)} 当作投入处理（越少越好）。SBM 模型可以直接处理非期望产出。` });
+  return { rows, periods, dropped, notes };
+}
+
+export interface UnitResult {
+  row: number;
+  unit: string;
+  period: string;
+  /** Score of the chosen model */
+  eff: number | null;
+  score: Score;
+  /** Names of the reference units with weights */
+  peers: { unit: string; period: string; w: number }[];
+  crs: number | null;
+  vrs: number | null;
+  scale: number | null;
+  rts: Scale | null;
+  rank: number | null;
+  /** How often it serves as a reference for others */
+  used: number;
+  boot?: Boot | null;
+}
+export interface Efficiency {
+  results: UnitResult[];
+  summary: { period: string; n: number; mean: number; sd: number; min: number; efficient: number; crs: number; vrs: number; scale: number }[];
+  notes: Note[];
+}
+
+const modelOf = (o: Options): Model => ({ measure: o.measure, orientation: o.orientation, rts: o.rts, super: o.super });
+const mean = (v: number[]) => (v.length ? v.reduce((a, b) => a + b, 0) / v.length : NaN);
+const sd = (v: number[]) => (v.length > 1 ? Math.sqrt(v.reduce((a, b) => a + (b - mean(v)) ** 2, 0) / (v.length - 1)) : NaN);
+const num = (v: (number | null)[]) => v.filter((x): x is number => x !== null);
+export const isEfficient = (r: Pick<UnitResult, 'eff'>) => r.eff !== null && r.eff >= 1 - 1e-6;
+
+/** Scores of the rows given; every frontier (period, or all together) on its own. */
+export function efficiency(p: Project, pre = prepare(p), progress?: (done: number, of: number) => void): Efficiency {
+  const o = p.options;
+  const groups = o.frontier === 'pooled' || pre.periods.length < 2 ? [pre.rows] : pre.periods.map((t) => pre.rows.filter((r) => r.period === t));
+  const notes = [...pre.notes];
+  const results: UnitResult[] = [];
+  let done = 0;
+  for (const g of groups) {
+    const u = g.map((r) => r.q);
+    if (u.length < 2) continue;
+    const s = scores(u, modelOf(o));
+    const se = scaleEfficiency(u, o);
+    const used = new Array<number>(u.length).fill(0);
+    s.forEach((x, i) => x.peers.forEach((q) => q.j !== i && used[q.j]++));
+    const boot = o.bootstrap && o.measure === 'radial' ? bootstrap(u, modelOf(o), o.bootstrap, o.seed, 0.95, (k) => k % 20 === 0 && progress?.(done + k, groups.length * o.bootstrap)) : null;
+    done += o.bootstrap;
+    const order = s.map((x) => x.eff).filter((v): v is number => v !== null).sort((a, b) => b - a);
+    g.forEach((r, i) =>
+      results.push({
+        row: r.row,
+        unit: r.unit,
+        period: r.period,
+        eff: s[i].eff,
+        score: s[i],
+        peers: s[i].peers.map((q) => ({ unit: g[q.j].unit, period: g[q.j].period, w: q.w })).sort((a, b) => b.w - a.w),
+        ...se[i],
+        rank: s[i].eff === null ? null : order.findIndex((v) => v <= s[i].eff! + 1e-9) + 1,
+        used: used[i],
+        ...(boot ? { boot: boot[i] } : {}),
+      }),
+    );
+  }
+  const fail = results.filter((r) => r.eff === null);
+  if (fail.length) notes.push({ level: 'warn', code: 'infeasible', en: `No super-efficiency score exists for ${list(fail.map((r) => r.unit))}: with these returns to scale no combination of the others can match ${fail.length > 1 ? 'them' : 'it'}. Report this, or use constant returns to scale or SBM.`, zh: `${list(fail.map((r) => r.unit))} 没有超效率值：在当前规模报酬假设下，其他单元的任何组合都达不到它的水平。请在文中说明，或改用规模报酬不变或 SBM。` });
+  const all = results.filter(isEfficient).length;
+  if (!o.super && results.length >= 6 && all / results.length > 0.5) notes.push({ level: 'warn', code: 'many', en: `${all} of ${results.length} scores are 1: the model hardly separates the units. Use fewer indicators, or super-efficiency to rank the efficient ones.`, zh: `${results.length} 个得分中有 ${all} 个为 1，模型几乎分不出高低。可以减少指标，或用超效率给有效单元排名。` });
+  if (o.bootstrap && o.measure === 'sbm') notes.push({ level: 'info', code: 'noboot', en: 'Bootstrap intervals are available for the proportional model only.', zh: '自助法区间只适用于径向模型。' });
+  const summary = (pre.periods.length > 1 ? pre.periods : [pre.periods[0]]).map((t) => {
+    const g = results.filter((r) => r.period === t);
+    const e = num(g.map((r) => r.eff));
+    return { period: t, n: g.length, mean: mean(e), sd: sd(e), min: Math.min(...e), efficient: g.filter(isEfficient).length, crs: mean(num(g.map((r) => r.crs))), vrs: mean(num(g.map((r) => r.vrs))), scale: mean(num(g.map((r) => r.scale))) };
+  });
+  return { results, summary, notes };
+}
+
+export interface Productivity {
+  units: string[];
+  periods: string[];
+  changes: Change[];
+  byPeriod: { from: string; to: string; m: number | null; ec: number | null; tc: number | null; pec: number | null; sec: number | null }[];
+  byUnit: { unit: string; m: number | null; ec: number | null; tc: number | null; pec: number | null; sec: number | null }[];
+  total: { m: number | null; ec: number | null; tc: number | null; pec: number | null; sec: number | null };
+  notes: Note[];
+}
+const parts = (c: Change[]) => ({ m: geomean(c.map((x) => x.m)), ec: geomean(c.map((x) => x.ec)), tc: geomean(c.map((x) => x.tc)), pec: geomean(c.map((x) => x.pec)), sec: geomean(c.map((x) => x.sec)) });
+
+/** Malmquist index of units that are observed in every period. */
+export function productivity(p: Project, pre = prepare(p)): Productivity {
+  if (pre.periods.length < 2) throw new UserError('Change over time needs a period column with at least two periods.', '分析随时间的变化需要时期列，且至少有两个时期。');
+  const at = new Map(pre.rows.map((r) => [`${r.period}\u0000${r.unit}`, r]));
+  const names = [...new Set(pre.rows.map((r) => r.unit))];
+  const units = names.filter((u) => pre.periods.every((t) => at.has(`${t}\u0000${u}`)));
+  const notes: Note[] = [];
+  if (units.length < 3) throw new UserError('Fewer than three units are observed in every period.', '在每个时期都有数据的单元不足三个。');
+  const gone = names.filter((u) => !units.includes(u));
+  if (gone.length) notes.push({ level: 'warn', code: 'unbalanced', en: `${gone.length} unit${gone.length > 1 ? 's are' : ' is'} not observed in every period and left out: ${list(gone)}.`, zh: `有 ${gone.length} 个单元并非每个时期都有数据，未纳入：${list(gone)}。` });
+  const panel = pre.periods.map((t) => units.map((u) => at.get(`${t}\u0000${u}`)!.q));
+  const o = p.options;
+  // Across periods only the proportional measure is always defined; SBM works with one global frontier
+  const kind = o.measure === 'sbm' ? 'global' : o.index;
+  if (o.measure === 'sbm' && o.index === 'adjacent') notes.push({ level: 'info', code: 'global', en: 'With SBM the index uses one global frontier for all periods.', zh: 'SBM 模型下，指数使用所有时期共同的全局前沿。' });
+  const changes = malmquist(panel, o, kind);
+  const bad = changes.filter((c) => c.m === null);
+  if (bad.length) notes.push({ level: 'warn', code: 'undefined', en: `${bad.length} index value${bad.length > 1 ? 's' : ''} could not be computed.`, zh: `有 ${bad.length} 个指数值无法计算。` });
+  return {
+    units,
+    periods: pre.periods,
+    changes,
+    byPeriod: pre.periods.slice(1).map((to, t) => ({ from: pre.periods[t], to, ...parts(changes.filter((c) => c.t === t)) })),
+    byUnit: units.map((unit, i) => ({ unit, ...parts(changes.filter((c) => c.unit === i)) })),
+    total: parts(changes),
+    notes,
+  };
+}
+
+export interface Explained {
+  method: Options['second'];
+  tobit?: Tobit;
+  ols?: Ols;
+  n: number;
+  notes: Note[];
+}
+/** Which circumstances go with higher efficiency? */
+export function explain(p: Project, pre = prepare(p), e = efficiency({ ...p, options: { ...p.options, bootstrap: 0 } }, pre)): Explained {
+  const env = p.roles.env;
+  if (!env.length) throw new UserError('Choose at least one environmental variable.', '请至少选择一个环境变量。');
+  const by = new Map(pre.rows.map((r) => [r.row, r]));
+  const use = e.results.filter((r) => r.eff !== null && !by.get(r.row)!.env.some(Number.isNaN));
+  const notes: Note[] = [];
+  const lost = e.results.length - use.length;
+  if (lost) notes.push({ level: 'warn', code: 'lost', en: `${lost} row${lost > 1 ? 's' : ''} without a score or an environmental value ${lost > 1 ? 'are' : 'is'} not used.`, zh: `有 ${lost} 行没有得分或缺少环境变量，未使用。` });
+  if (use.length < env.length + 10) notes.push({ level: 'warn', code: 'small', en: `Only ${use.length} observations for ${env.length} variables: treat the regression with caution.`, zh: `只有 ${use.length} 个观测、${env.length} 个变量，回归结果请谨慎看待。` });
+  const y = use.map((r) => r.eff!);
+  const X = use.map((r) => [1, ...by.get(r.row)!.env]);
+  const names = ['Intercept', ...env];
+  const cap = !p.options.super;
+  notes.push({ level: 'info', code: 'dependent', en: 'Efficiency scores depend on each other, because they share a frontier; the standard errors are therefore approximate (Simar and Wilson, 2007).', zh: '效率得分共用一个前沿面，彼此不独立，因此标准误只是近似值（Simar 和 Wilson，2007）。' });
+  if (p.options.second === 'ols') {
+    const r = ols(y, X, names);
+    if (!r) throw new UserError('The environmental variables are redundant (one follows from the others), or there are too few rows.', '环境变量之间存在完全共线，或行数太少。');
+    return { method: 'ols', ols: r, n: use.length, notes };
+  }
+  const r = tobit(y, X, names, cap ? { high: 1 } : {});
+  if (!r) throw new UserError('The environmental variables are redundant (one follows from the others), or there are too few rows.', '环境变量之间存在完全共线，或行数太少。');
+  if (!r.converged) notes.push({ level: 'warn', code: 'nonconverged', en: 'The estimation did not settle completely; check the variables for extreme values.', zh: '估计没有完全收敛，请检查变量是否有极端值。' });
+  return { method: 'tobit', tobit: r, n: use.length, notes };
+}
+
+export interface ThreeStage {
+  /** Slack regressions, one for each input (and period, when frontiers differ) */
+  sfa: { period: string; input: string; fit: Frontier | null }[];
+  before: UnitResult[];
+  after: UnitResult[];
+  /** Adjusted inputs by row */
+  adjusted: Map<number, number[]>;
+  notes: Note[];
+}
+/** Fried and others (2002): slacks are explained by circumstances, noise and inefficiency; inputs are then adjusted to the least favourable conditions. */
+export function threeStage(p: Project, pre = prepare(p)): ThreeStage {
+  const { env, inputs } = p.roles;
+  if (!env.length) throw new UserError('Three-stage DEA needs environmental variables.', '三阶段 DEA 需要环境变量。');
+  const rows = pre.rows.filter((r) => !r.env.some(Number.isNaN));
+  const notes: Note[] = [];
+  if (rows.length < pre.rows.length) notes.push({ level: 'warn', code: 'lost', en: `${pre.rows.length - rows.length} rows lack an environmental value and are not used.`, zh: `有 ${pre.rows.length - rows.length} 行缺少环境变量，未使用。` });
+  const opt: Options = { ...p.options, measure: 'radial', orientation: 'in', super: false, bootstrap: 0 };
+  const q: Project = { ...p, options: opt };
+  const pre1 = { ...pre, rows };
+  const before = efficiency(q, pre1);
+  const slack = new Map(before.results.map((r) => [r.row, r.score.target.x.map((t, i) => rows.find((x) => x.row === r.row)!.q.x[i] - t)]));
+  const groups = opt.frontier === 'pooled' || pre.periods.length < 2 ? [''] : pre.periods;
+  const adjusted = new Map(rows.map((r) => [r.row, [...r.q.x]]));
+  const sfa: ThreeStage['sfa'] = [];
+  for (const t of groups) {
+    const g = rows.filter((r) => !t || r.period === t);
+    inputs.forEach((input, i) => {
+      const y = g.map((r) => Math.max(0, slack.get(r.row)![i]));
+      const X = g.map((r) => [1, ...r.env]);
+      const fit = y.some((v) => v > 0) ? stochasticFrontier(y, X, ['Intercept', ...env], true) : null;
+      sfa.push({ period: t, input, fit });
+      if (!fit) return;
+      const v = fit.residuals.map((e, k) => e - fit.u[k]);
+      const mf = Math.max(...fit.fitted);
+      const mv = Math.max(...v);
+      g.forEach((r, k) => (adjusted.get(r.row)![i] = r.q.x[i] + (mf - fit.fitted[k]) + (mv - v[k])));
+    });
+  }
+  const none = sfa.filter((s) => !s.fit);
+  if (none.length) notes.push({ level: 'info', code: 'noslack', en: `No slack to explain for ${list(none.map((s) => [s.input, s.period].filter(Boolean).join(' ')))}.`, zh: `${list(none.map((s) => [s.input, s.period].filter(Boolean).join(' ')))} 没有松弛需要解释。` });
+  const edge = sfa.filter((s) => s.fit && s.fit.gamma > 0.9999);
+  if (edge.length) notes.push({ level: 'warn', code: 'edge', en: `No random noise could be separated from inefficiency (γ = 1) for ${list(edge.map((s) => [s.input, s.period].filter(Boolean).join(' ')))}. This is common when many units have no slack; the adjustment is then small and standard errors do not exist.`, zh: `${list(edge.map((s) => [s.input, s.period].filter(Boolean).join(' ')))} 无法把随机噪声与管理无效率分开（γ = 1）。很多单元没有松弛时常会这样；此时调整量很小，也没有标准误。` });
+  const weak = sfa.filter((s) => s.fit && s.fit.lrP > 0.05);
+  if (weak.length) notes.push({ level: 'warn', code: 'nosfa', en: `The one-sided test finds no inefficiency term for ${list(weak.map((s) => [s.input, s.period].filter(Boolean).join(' ')))}: there an ordinary regression would do, and the adjustment rests on weak ground.`, zh: `${list(weak.map((s) => [s.input, s.period].filter(Boolean).join(' ')))} 的单边检验没有发现管理无效率项：这里用普通回归即可，调整的依据较弱。` });
+  const pre3 = { ...pre1, rows: rows.map((r) => ({ ...r, q: { ...r.q, x: adjusted.get(r.row)! } })) };
+  const after = efficiency(q, pre3);
+  return { sfa, before: before.results, after: after.results, adjusted, notes: [...pre.notes.filter((n) => n.code !== 'zeros'), ...notes] };
+}

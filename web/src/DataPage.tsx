@@ -1,0 +1,216 @@
+// Step 1: what the columns mean, and whether the data can carry the analysis.
+import { useMemo, useState } from 'react';
+import { ArrowRight, FileUp } from 'lucide-react';
+import type { Change, Project } from '../../core/model.ts';
+import { sig } from '../../core/report.ts';
+import { errText, L } from './i18n.ts';
+import { Select, TextInput } from './ui.tsx';
+import type { Ctx } from './Workspace.tsx';
+import { useResult } from './compute.ts';
+import { Notes } from './parts.tsx';
+
+type Role = '' | 'unit' | 'period' | 'inputs' | 'outputs' | 'bads' | 'env';
+const roleOf = (p: Project, c: string): Role => {
+  const r = p.roles;
+  return r.unit === c ? 'unit' : r.period === c ? 'period' : r.inputs.includes(c) ? 'inputs' : r.outputs.includes(c) ? 'outputs' : r.bads.includes(c) ? 'bads' : r.env.includes(c) ? 'env' : '';
+};
+const CLS: Record<Role, string> = { '': '', unit: '', period: '', inputs: 'in', outputs: 'out', bads: 'bad', env: 'env' };
+
+export function DataPage({ ctx }: { ctx: Ctx }) {
+  const { p, apply, go } = ctx;
+  const d = p.data;
+  const ready = p.roles.inputs.length > 0 && p.roles.outputs.length > 0;
+  const check = useResult(p, 'check', ready);
+  const stats = useMemo(
+    () =>
+      (d?.columns ?? []).map((c) => {
+        const v = c.values.filter((x) => x !== null && x !== '');
+        const n = v.filter((x): x is number => typeof x === 'number');
+        const text = n.length < v.length;
+        const s = [...n].sort((a, b) => a - b);
+        return { name: c.name, text, missing: c.values.length - v.length, distinct: new Set(v.map(String)).size, example: String(v[0] ?? ''), min: s[0], mean: n.reduce((a, b) => a + b, 0) / (n.length || 1), max: s[s.length - 1] };
+      }),
+    [d],
+  );
+  if (!d)
+    return (
+      <div className="empty-view">
+        <h2>{L('Start with your data', '先导入数据')}</h2>
+        <p className="muted">{L('Excel, CSV or SPSS: one row per unit (firm, bank, province, school …), or one row per unit and year. Column names in the first row.', 'Excel、CSV 或 SPSS：每行一个单元（企业、银行、省份、学校……），或每行一个单元的一年数据。第一行是列名。')}</p>
+        <button type="button" className="btn primary" onClick={ctx.importFile}>
+          <FileUp size={14} /> {L('Import data', '导入数据')}
+        </button>
+      </div>
+    );
+  const set = (c: string, role: Role) => {
+    const r = p.roles;
+    // Free the column, then give it its new role
+    const base = { unit: r.unit === c ? null : r.unit, period: r.period === c ? null : r.period, inputs: r.inputs.filter((x) => x !== c), outputs: r.outputs.filter((x) => x !== c), bads: r.bads.filter((x) => x !== c), env: r.env.filter((x) => x !== c) };
+    const order = d.columns.map((x) => x.name);
+    const add = (l: string[]) => [...l, c].sort((a, b) => order.indexOf(a) - order.indexOf(b));
+    const roles: Change['roles'] = role === 'unit' || role === 'period' ? { ...base, [role]: c } : role ? { ...base, [role]: add(base[role]) } : base;
+    apply({ roles }, L('Role', '角色'));
+  };
+  return (
+    <div className="page">
+      <div className="page-head">
+        <h2>{d.source || L('Data', '数据')}</h2>
+        <span className="muted">{L(`${d.columns[0]?.values.length} rows, ${d.columns.length} columns`, `${d.columns[0]?.values.length} 行，${d.columns.length} 列`)}</span>
+        <span className="spacer" />
+        <button type="button" className="btn small" onClick={ctx.importFile}>
+          {L('Replace the data', '更换数据')}
+        </button>
+      </div>
+      <p className="muted small">{L('Say what each column means. Inputs: resources used, less is better. Outputs: results, more is better. Undesirable outputs: emissions, bad loans. Environment: circumstances the units cannot control.', '请说明每一列的含义。投入：耗用的资源，越少越好；产出：成果，越多越好；非期望产出：排放、不良贷款等；环境变量：单元自身无法控制的外部条件。')}</p>
+      <div className="table-wrap">
+        <table className="roles">
+          <thead>
+            <tr>
+              <th>{L('Column', '列')}</th>
+              <th>{L('Role', '角色')}</th>
+              <th className="num">{L('Min', '最小')}</th>
+              <th className="num">{L('Mean', '均值')}</th>
+              <th className="num">{L('Max', '最大')}</th>
+              <th className="num">{L('Missing', '缺失')}</th>
+              <th>{L('Example', '示例')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {stats.map((s) => {
+              const role = roleOf(p, s.name);
+              return (
+                <tr key={s.name} className={CLS[role]}>
+                  <td>
+                    <b>{s.name}</b>
+                  </td>
+                  <td>
+                    <Select<Role>
+                      value={role}
+                      options={[
+                        { value: '', label: L('not used', '不使用') },
+                        { value: 'unit', label: L('Name of the unit', '单元名称') },
+                        { value: 'period', label: L('Year or period', '年份或时期') },
+                        ...(s.text
+                          ? []
+                          : ([
+                              { value: 'inputs', label: L('Input', '投入') },
+                              { value: 'outputs', label: L('Output', '产出') },
+                              { value: 'bads', label: L('Undesirable output', '非期望产出') },
+                              { value: 'env', label: L('Environment', '环境变量') },
+                            ] as const)),
+                      ]}
+                      onChange={(v) => set(s.name, v)}
+                    />
+                  </td>
+                  {s.text ? (
+                    <td colSpan={3} className="muted">
+                      {L(`text, ${s.distinct} different`, `文字，${s.distinct} 个不同取值`)}
+                    </td>
+                  ) : (
+                    [s.min, s.mean, s.max].map((v, i) => (
+                      <td key={i} className="num">
+                        {sig(v, 5).replace(/\.0+$/, '')}
+                      </td>
+                    ))
+                  )}
+                  <td className="num">{s.missing || ''}</td>
+                  <td className="muted small">{s.example.slice(0, 28)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      {!ready && <p>{L('Choose at least one input and one output to go on.', '至少选择一个投入和一个产出才能继续。')}</p>}
+      {check.error && <p className="error">{errText(check.error)}</p>}
+      {check.value && (
+        <>
+          <h3>{L('Check of the data', '数据检查')}</h3>
+          <p className="small">
+            {L(`${new Set(check.value.rows.map((r) => r.unit)).size} units${check.value.periods.length > 1 ? ` in ${check.value.periods.length} periods (${check.value.periods[0]} to ${check.value.periods[check.value.periods.length - 1]})` : ''}, ${check.value.rows.length} rows in use.`, `${new Set(check.value.rows.map((r) => r.unit)).size} 个单元${check.value.periods.length > 1 ? `，${check.value.periods.length} 个时期（${check.value.periods[0]} 至 ${check.value.periods[check.value.periods.length - 1]}）` : ''}，使用 ${check.value.rows.length} 行。`)}
+          </p>
+          {check.value.notes.length ? <Notes list={check.value.notes} /> : <p className="muted small">{L('No problems found.', '没有发现问题。')}</p>}
+        </>
+      )}
+      {ready && !check.error && (
+        <p>
+          <button type="button" className="btn primary" onClick={() => go('efficiency')}>
+            {L('Measure efficiency', '测算效率')} <ArrowRight size={14} />
+          </button>
+        </p>
+      )}
+      <Rows ctx={ctx} />
+    </div>
+  );
+}
+
+const PAGE = 50;
+/** The data themselves; a row can be left out with a reason. */
+function Rows({ ctx }: { ctx: Ctx }) {
+  const { p, apply } = ctx;
+  const [at, setAt] = useState<number | null>(null);
+  const d = p.data!;
+  const n = d.columns[0]?.values.length ?? 0;
+  const omit = new Map(p.omit.map((o) => [o.row, o]));
+  const save = (l: Project['omit']) => apply({ omit: [...l].sort((a, b) => a.row - b.row) }, L('Leave out rows', '剔除行'));
+  return (
+    <section className="result-table">
+      <header>
+        <h3>{L('Rows', '数据行')}</h3>
+        <button type="button" className="link small" onClick={() => setAt(at === null ? 0 : null)}>
+          {at === null ? L('Show', '显示') : L('Hide', '隐藏')}
+        </button>
+        {omit.size > 0 && <span className="tag">{L(`${omit.size} left out`, `已剔除 ${omit.size} 行`)}</span>}
+        {at !== null && n > PAGE && (
+          <span className="small">
+            <button type="button" className="btn small" disabled={at === 0} onClick={() => setAt(at - PAGE)}>
+              ‹
+            </button>{' '}
+            {at + 1}–{Math.min(n, at + PAGE)} / {n}{' '}
+            <button type="button" className="btn small" disabled={at + PAGE >= n} onClick={() => setAt(at + PAGE)}>
+              ›
+            </button>
+          </span>
+        )}
+      </header>
+      {at !== null && (
+        <div className="table-wrap rows-view">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>{L('Row', '行')}</th>
+                {d.columns.map((c) => (
+                  <th key={c.name} className={typeof c.values.find((v) => v !== null) === 'number' ? 'num' : ''}>
+                    {c.name}
+                  </th>
+                ))}
+                <th>{L('Leave out, reason', '剔除及原因')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {Array.from({ length: Math.min(PAGE, n - at) }, (_, k) => at + k).map((i) => {
+                const o = omit.get(i);
+                return (
+                  <tr key={i} className={o ? 'left-out' : ''}>
+                    <th>{i + 1}</th>
+                    {d.columns.map((c) => (
+                      <td key={c.name} className={typeof c.values[i] === 'number' ? 'num' : ''}>
+                        {c.values[i] === null ? '' : String(c.values[i])}
+                      </td>
+                    ))}
+                    <td style={{ textDecoration: 'none' }}>
+                      <span className="inline-field">
+                        <input type="checkbox" checked={!!o} aria-label={L(`Leave out row ${i + 1}`, `剔除第 ${i + 1} 行`)} onChange={(e) => save(e.target.checked ? [...p.omit, { row: i, why: '' }] : p.omit.filter((x) => x.row !== i))} />
+                        {o && <TextInput value={o.why} placeholder={L('reason', '原因')} onChange={(why) => save(p.omit.map((x) => (x.row === i ? { ...x, why: why.slice(0, 500) } : x)))} />}
+                      </span>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}

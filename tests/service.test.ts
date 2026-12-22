@@ -1,0 +1,124 @@
+// The local HTTP service, the project store, changes, importers and files.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync, readdirSync, readFileSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { spawn } from 'node:child_process';
+import type { AddressInfo } from 'node:net';
+import { Store } from '../app/store.ts';
+import { applyChange, emptyProject, parseProject } from '../core/model.ts';
+import { exampleProject } from '../core/example.ts';
+import { ZipReader } from '../app/zip.ts';
+import { makeExport } from '../app/exporters.ts';
+import { columnsOf, xlsxRows } from '../app/importers.ts';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+let dir: string;
+let base: string;
+let server: import('node:http').Server;
+let store: Store;
+
+before(async () => {
+  dir = mkdtempSync(join(tmpdir(), 'effismith-svc-'));
+  process.env.EFFISMITH_EXPORT_DIR = join(dir, 'exports');
+  const { makeServer } = await import('../app/server.ts');
+  store = new Store(join(dir, 'data'));
+  const probe = (await import('node:http')).createServer();
+  await new Promise<void>((r) => probe.listen(0, '127.0.0.1', () => r()));
+  const port = (probe.address() as AddressInfo).port;
+  await new Promise<void>((r) => probe.close(() => r()));
+  server = makeServer(store, port);
+  await new Promise<void>((r) => server.listen(port, '127.0.0.1', () => r()));
+  base = `http://127.0.0.1:${port}`;
+});
+after(() => {
+  server.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+const json = (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) =>
+  fetch(base + path, { method, headers: { 'Content-Type': 'application/json', ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
+
+test('changes: a column has one role, undo restores everything, damaged files are refused', () => {
+  const p = exampleProject('en');
+  const a = applyChange(p, { roles: { outputs: ['Passengers', 'CO2'], env: ['Density', 'Fuel'] } });
+  assert.deepEqual(a.project.roles.inputs, ['Drivers', 'Buses'], 'Fuel left the inputs');
+  assert.deepEqual(applyChange(a.project, a.inverse).project, p);
+  // New data without some columns: their roles go, and come back with undo
+  const b = applyChange(p, { data: { source: 'x.csv', columns: p.data!.columns.filter((c) => c.name !== 'Buses') } });
+  assert.deepEqual(b.project.roles.inputs, ['Drivers', 'Fuel']);
+  assert.deepEqual(applyChange(b.project, b.inverse).project, p);
+  assert.equal(applyChange(p, { options: { orientation: 'non' } }).project.options.orientation, 'in', 'a radial model needs a direction');
+  assert.throws(() => parseProject({ app: 'doesmith' }), /not an Effismith/);
+  assert.throws(() => parseProject({ ...p, options: { rts: 'x' } }), /not valid/);
+});
+
+test('store: two processes writing at the same time lose nothing; ids are checked; trash and backups', async () => {
+  const id = store.create(emptyProject('A'));
+  const script = `
+    import { Store } from ${JSON.stringify(pathToFileURL(join(HERE, '../app/store.ts')).href)};
+    const s = new Store(${JSON.stringify(store.root)});
+    for (let i = 0; i < 20; i++) s.change(${JSON.stringify(id)}, { options: { seed: i + 1 } });
+  `;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: 'inherit' });
+  const exited = new Promise((r) => child.on('exit', r));
+  for (let i = 0; i < 20; i++) {
+    store.change(id, { notes: `n${i}` });
+    await new Promise((r) => setTimeout(r, 4));
+  }
+  await exited;
+  const q = new Store(store.root).read(id);
+  assert.equal(q.notes, 'n19');
+  assert.equal(q.options.seed, 20);
+  assert.throws(() => store.read('../etc/passwd'), /Invalid project id/);
+  writeFileSync(join(store.root, 'broken.effismith'), '{not json');
+  assert.throws(() => store.read('broken'), /damaged/);
+  assert.ok(existsSync(join(store.root, '.backups', id)));
+  store.remove(id);
+  assert.equal(readdirSync(join(store.root, '.trash')).length, 1);
+});
+
+test('HTTP: example, change, conflict, exports, delete; foreign origins and hosts are refused', async () => {
+  let r = await json('POST', '/api/projects-example', { lang: 'zh' });
+  const { id, rev } = await r.json();
+  assert.equal(store.read(id).name, exampleProject('zh').name);
+  r = await json('POST', `/api/projects/${id}/change`, { change: { options: { rts: 'crs' } }, baseRev: rev });
+  const one = await r.json();
+  assert.ok(one.rev && !one.project);
+  store.change(id, { notes: 'by an assistant' });
+  r = await json('POST', `/api/projects/${id}/change`, { change: { name: 'New' }, baseRev: one.rev });
+  const two = await r.json();
+  assert.equal(two.project.notes, 'by an assistant');
+  assert.equal(two.project.name, 'New');
+  assert.equal((await json('POST', `/api/projects/${id}/change`, { change: { options: { rts: 'zzz' } } })).status, 400);
+  for (const kind of ['docx', 'xlsx', 'csv', 'r', 'project']) {
+    r = await json('POST', `/api/projects/${id}/export`, { kind, lang: 'zh' });
+    assert.equal(r.status, 200, kind);
+    assert.ok(existsSync((await r.json()).path));
+  }
+  assert.equal((await json('POST', '/api/projects', { name: 'x' }, { Origin: 'https://evil.example' })).status, 403);
+  assert.equal((await fetch(base + '/api/projects', { method: 'POST', body: 'x' })).status, 415);
+  assert.equal((await json('DELETE', `/api/projects/${id}`, {})).status, 200);
+  r = await json('POST', '/api/read-table', { name: 't.csv', data: Buffer.from('Bank;Staff;Loans\nA;10;3,5\nB;12;4').toString('base64') });
+  assert.deepEqual((await r.json()).columns.map((c: any) => [c.name, c.values]), [['Bank', ['A', 'B']], ['Staff', [10, 12]], ['Loans', [3.5, 4]]]);
+});
+
+test('every change request of the interface carries JSON', () => {
+  const s = readFileSync(join(HERE, '../web/src/api.ts'), 'utf8');
+  for (const m of s.matchAll(/req<[^(]*\('(POST|DELETE)', [^)]*\)/g)) assert.match(m[0], /, (b|\{.*\})\)$/, m[0]);
+});
+
+test('files: sheets with short names and real numbers, a report with all parts, CSV with scores', () => {
+  const p = exampleProject('en');
+  const z = new ZipReader(makeExport(p, 'xlsx', { lang: 'en' }).data as Buffer);
+  const names = [...z.read('xl/workbook.xml')!.toString().matchAll(/sheet name="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(names, ['Scores', 'Averages', 'Targets', 'Index by period', 'Index by unit', 'Regression', 'Stage 2 SFA', 'Stages 1 and 3', 'Text']);
+  const t = columnsOf(xlsxRows(makeExport(p, 'xlsx', { lang: 'en' }).data as Buffer).slice(0, 89));
+  assert.equal(typeof t.find((c) => c.name === 'Score')!.values[0], 'number');
+  const doc = new ZipReader(makeExport(p, 'docx', { lang: 'zh' }).data as Buffer).read('word/document.xml')!.toString();
+  for (const x of ['三阶段 DEA', 'Malmquist', 'Tobit', '目标值与参考单元']) assert.ok(doc.includes(x), x);
+  const csv = (makeExport(p, 'csv', { lang: 'en' }).data as string).split('\r\n');
+  assert.match(csv[0], /Hills,score,technical,pure_technical,scale$/);
+  assert.equal(csv.filter(Boolean).length, 89);
+});
