@@ -151,9 +151,56 @@ export function EfficiencyPage({ ctx }: { ctx: Ctx }) {
           <TableView x={table!} onRow={pickUnit} />
           <p className="muted small">{L('Click a row to see what the unit could improve.', '点击一行查看该单元可以改进什么。')}</p>
           {periods.length > 1 && <TableView x={summaryTable(p, e, lang)} />}
+          <Compare ctx={ctx} />
         </>
       )}
     </div>
+  );
+}
+
+/** Would another model tell another story? */
+function Compare({ ctx }: { ctx: Ctx }) {
+  const { p } = ctx;
+  const [on, setOn] = useState(false);
+  const r = useResult(p, 'compare', on);
+  const lang = getLang();
+  const c = r.value;
+  const many = new Set(c?.rows.map((x) => x.period)).size > 1;
+  const low = c ? Math.min(...c.models.slice(1).map((m) => m.rho ?? 1)) : 1;
+  return (
+    <section className="compare">
+      <header>
+        <h3>{L('Does the model matter?', '结论是否取决于模型？')}</h3>
+        <button type="button" className="link small" onClick={() => setOn(!on)}>
+          {on ? L('Hide', '隐藏') : L('Compare with other models', '与其他模型比较')}
+        </button>
+      </header>
+      {on && <State r={r} />}
+      {on && c && (
+        <>
+          <p className="small">{low >= 0.9 ? L('The order of the units stays much the same in the other models, so conclusions about who is better do not hang on this choice.', '换用其他模型后，单元的排序基本不变，因此“谁更有效率”的结论不依赖模型的选择。') : L('The order of the units changes with the model. Say in the paper why your model suits the question, and mention what changes.', '单元的排序会随模型而变。请在文中说明为什么你的模型适合研究问题，并指出哪些结论会变。')}</p>
+          <TableView
+            x={{
+              title: L('Models compared', '模型比较'),
+              rows: [
+                [L('Model', '模型'), L('Mean score', '平均得分'), L('Efficient', '有效单元数'), L('Rank correlation with yours', '与所选模型的秩相关')],
+                ...c.models.map((m, i) => [`${modelName(m.p, lang)}${i ? '' : L(' (yours)', '（所选）')}`, num(m.mean), String(m.efficient), i ? num(m.rho) : '–']),
+              ],
+              note: L('Spearman correlation of the scores: 1 means the same order. Scores of different models cannot be compared with each other, only the order.', '得分的 Spearman 相关：1 表示排序完全相同。不同模型的得分不能直接比较，只能比较排序。'),
+            }}
+          />
+          {c.rows[0]?.move > 0 && (
+            <TableView
+              x={{
+                title: L('Units whose rank changes most', '排名变化最大的单元'),
+                rows: [[p.roles.unit ?? L('Unit', '单元'), ...(many ? [p.roles.period!] : []), ...c.models.map((m, i) => `${i ? '' : '★ '}${m.p.options.measure === 'sbm' ? 'SBM' : m.p.options.rts === 'crs' ? 'CCR' : 'BCC'} ${{ in: L('in', '投入'), out: L('out', '产出'), non: '' }[m.p.options.orientation]} ${m.p.options.measure === 'sbm' ? m.p.options.rts.toUpperCase() : ''}`.trim())], ...c.rows.slice(0, 8).map((x) => [x.unit, ...(many ? [x.period] : []), ...x.rank.map(String)])],
+                note: L(`Ranks${many ? ' within the period' : ''}; ★ your model.`, `表中为${many ? '同一时期内的' : ''}排名；★ 为所选模型。`),
+              }}
+            />
+          )}
+        </>
+      )}
+    </section>
   );
 }
 
@@ -364,7 +411,7 @@ export function EnvPage({ ctx }: { ctx: Ctx }) {
     <div className="page">
       <div className="query-bar">
         <span className="seg-wrap" style={{ width: 380 }}>
-          <Segmented value={tab} options={[{ value: 'explain', label: L('What goes with efficiency', '影响因素（Tobit）') }, { value: 'three', label: L('Three-stage DEA', '三阶段 DEA') }]} onChange={setTab} />
+          <Segmented value={tab} options={[{ value: 'explain', label: L('What goes with efficiency', '影响因素回归') }, { value: 'three', label: L('Three-stage DEA', '三阶段 DEA') }]} onChange={setTab} />
         </span>
       </div>
       <ModelBar ctx={ctx} three={tab === 'three'} />
@@ -373,9 +420,10 @@ export function EnvPage({ ctx }: { ctx: Ctx }) {
           <div className="query-bar">
             <label className="inline-field">
               {L('Regression', '回归方法')}
-              <Select<Options['second']> value={p.options.second} options={[{ value: 'tobit', label: L('Tobit (scores pile up at 1)', 'Tobit（得分在 1 处截尾）') }, { value: 'ols', label: L('Ordinary least squares', '普通最小二乘') }]} onChange={(second) => apply({ options: { second } }, L('Regression', '回归方法'))} />
+              <Select<Options['second']> value={p.options.second} options={[{ value: 'tobit', label: L('Tobit (scores pile up at 1)', 'Tobit（得分在 1 处截尾）') }, { value: 'truncated', label: L('Truncated, with bootstrap (Simar–Wilson)', '截断回归 + 自助法（Simar–Wilson）') }, { value: 'ols', label: L('Ordinary least squares', '普通最小二乘') }]} onChange={(second) => apply({ options: { second } }, L('Regression', '回归方法'))} />
             </label>
           </div>
+          <p className="muted small" style={{ maxWidth: 860 }}>{p.options.second === 'truncated' ? L('Uses only the scores below 1, with standard errors from 1,000 simulated samples. Reviewers in economics often ask for this one.', '只使用小于 1 的得分，标准误来自 1000 次模拟。经济学审稿人常要求用这种方法。') : p.options.second === 'tobit' ? L('Treats the many scores of exactly 1 as cut off at 1. The most common choice in applied papers.', '把恰好等于 1 的得分当作在 1 处截尾。应用类论文中最常用。') : L('Simple, but ignores that scores cannot exceed 1. Good as a check of the other two.', '简单，但忽略了得分不会超过 1。适合用来核对另外两种方法。')}</p>
           <State r={a} />
           {a.value && (
             <>

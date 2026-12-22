@@ -1,10 +1,10 @@
 // Step 1: what the columns mean, and whether the data can carry the analysis.
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, FileUp } from 'lucide-react';
-import type { Change, Project } from '../../core/model.ts';
+import { editValue, type Change, type Project } from '../../core/model.ts';
 import { sig } from '../../core/report.ts';
 import { errText, L } from './i18n.ts';
-import { Select, TextInput } from './ui.tsx';
+import { Select, TextInput, toast } from './ui.tsx';
 import type { Ctx } from './Workspace.tsx';
 import { useResult } from './compute.ts';
 import { Notes } from './parts.tsx';
@@ -21,6 +21,8 @@ export function DataPage({ ctx }: { ctx: Ctx }) {
   const d = p.data;
   const ready = p.roles.inputs.length > 0 && p.roles.outputs.length > 0;
   const check = useResult(p, 'check', ready);
+  /** Rows a warning is about: shown on their own, to be corrected or left out */
+  const [only, setOnly] = useState<number[] | null>(null);
   const stats = useMemo(
     () =>
       (d?.columns ?? []).map((c) => {
@@ -129,7 +131,7 @@ export function DataPage({ ctx }: { ctx: Ctx }) {
           <p className="small">
             {L(`${new Set(check.value.rows.map((r) => r.unit)).size} units${check.value.periods.length > 1 ? ` in ${check.value.periods.length} periods (${check.value.periods[0]} to ${check.value.periods[check.value.periods.length - 1]})` : ''}, ${check.value.rows.length} rows in use.`, `${new Set(check.value.rows.map((r) => r.unit)).size} 个单元${check.value.periods.length > 1 ? `，${check.value.periods.length} 个时期（${check.value.periods[0]} 至 ${check.value.periods[check.value.periods.length - 1]}）` : ''}，使用 ${check.value.rows.length} 行。`)}
           </p>
-          {check.value.notes.length ? <Notes list={check.value.notes} /> : <p className="muted small">{L('No problems found.', '没有发现问题。')}</p>}
+          {check.value.notes.length ? <Notes list={check.value.notes} onRows={setOnly} /> : <p className="muted small">{L('No problems found.', '没有发现问题。')}</p>}
         </>
       )}
       {ready && !check.error && (
@@ -139,77 +141,130 @@ export function DataPage({ ctx }: { ctx: Ctx }) {
           </button>
         </p>
       )}
-      <Rows ctx={ctx} />
+      <Rows ctx={ctx} only={only} setOnly={setOnly} />
     </div>
   );
 }
 
 const PAGE = 50;
-/** The data themselves; a row can be left out with a reason. */
-function Rows({ ctx }: { ctx: Ctx }) {
+/** The data themselves: a value can be corrected, a row left out with a reason. */
+function Rows({ ctx, only, setOnly }: { ctx: Ctx; only: number[] | null; setOnly: (l: number[] | null) => void }) {
   const { p, apply } = ctx;
   const [at, setAt] = useState<number | null>(null);
+  const [cell, setCell] = useState<{ row: number; column: string } | null>(null);
+  const box = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!only) return;
+    setAt((x) => x ?? 0);
+    requestAnimationFrame(() => box.current?.scrollIntoView({ block: 'start', behavior: 'smooth' }));
+  }, [only]);
   const d = p.data!;
   const n = d.columns[0]?.values.length ?? 0;
   const omit = new Map(p.omit.map((o) => [o.row, o]));
+  const edits = new Map((d.edits ?? []).map((e) => [`${e.row}|${e.column}`, e]));
   const save = (l: Project['omit']) => apply({ omit: [...l].sort((a, b) => a.row - b.row) }, L('Leave out rows', '剔除行'));
+  const numeric = new Map(d.columns.map((c) => [c.name, typeof c.values.find((v) => v !== null && v !== '') === 'number']));
+  const change = (row: number, column: string, text: string) => {
+    setCell(null);
+    const t = text.trim();
+    const old = d.columns.find((c) => c.name === column)!.values[row];
+    if (t === (old === null ? '' : String(old))) return;
+    let to: number | string | null = t || null;
+    if (t && numeric.get(column)) {
+      to = Number(t.replace(/\u2212/g, '-').replace(/^(-?\d+),(\d+)$/, '$1.$2'));
+      if (!Number.isFinite(to)) return toast(L(`“${t}” is not a number.`, `“${t}”不是数字。`), 'error');
+    }
+    apply({ data: editValue(d, row, column, to) }, L('Correct a value', '更正数值'));
+  };
+  const list = only ? only.filter((i) => i < n) : at === null ? [] : Array.from({ length: Math.min(PAGE, n - at) }, (_, k) => at + k);
   return (
-    <section className="result-table">
+    <section className="result-table" ref={box}>
       <header>
         <h3>{L('Rows', '数据行')}</h3>
-        <button type="button" className="link small" onClick={() => setAt(at === null ? 0 : null)}>
+        <button type="button" className="link small" onClick={() => (setOnly(null), setAt(at === null ? 0 : null))}>
           {at === null ? L('Show', '显示') : L('Hide', '隐藏')}
         </button>
         {omit.size > 0 && <span className="tag">{L(`${omit.size} left out`, `已剔除 ${omit.size} 行`)}</span>}
-        {at !== null && n > PAGE && (
+        {edits.size > 0 && <span className="tag">{L(`${edits.size} corrected`, `已更正 ${edits.size} 处`)}</span>}
+        {only && at !== null && (
+          <button type="button" className="btn small" onClick={() => setOnly(null)}>
+            {L(`Show all ${n} rows`, `显示全部 ${n} 行`)}
+          </button>
+        )}
+        {!only && at !== null && n > PAGE && (
           <span className="small">
-            <button type="button" className="btn small" disabled={at === 0} onClick={() => setAt(at - PAGE)}>
+            <button type="button" className="btn small" aria-label={L('Previous rows', '前几行')} disabled={at === 0} onClick={() => setAt(at - PAGE)}>
               ‹
             </button>{' '}
             {at + 1}–{Math.min(n, at + PAGE)} / {n}{' '}
-            <button type="button" className="btn small" disabled={at + PAGE >= n} onClick={() => setAt(at + PAGE)}>
+            <button type="button" className="btn small" aria-label={L('Next rows', '后几行')} disabled={at + PAGE >= n} onClick={() => setAt(at + PAGE)}>
               ›
             </button>
           </span>
         )}
       </header>
       {at !== null && (
-        <div className="table-wrap rows-view">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>{L('Row', '行')}</th>
-                {d.columns.map((c) => (
-                  <th key={c.name} className={typeof c.values.find((v) => v !== null) === 'number' ? 'num' : ''}>
-                    {c.name}
-                  </th>
-                ))}
-                <th>{L('Leave out, reason', '剔除及原因')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {Array.from({ length: Math.min(PAGE, n - at) }, (_, k) => at + k).map((i) => {
-                const o = omit.get(i);
-                return (
-                  <tr key={i} className={o ? 'left-out' : ''}>
-                    <th>{i + 1}</th>
-                    {d.columns.map((c) => (
-                      <td key={c.name} className={typeof c.values[i] === 'number' ? 'num' : ''}>
-                        {c.values[i] === null ? '' : String(c.values[i])}
+        <>
+          <p className="muted small">{L('Click a value to correct it. Your file stays as it is; the report says what was changed.', '点击数值即可更正。原文件不会改动，报告会写明改了什么。')}</p>
+          <div className="table-wrap rows-view">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>{L('Row', '行')}</th>
+                  {d.columns.map((c) => (
+                    <th key={c.name} className={numeric.get(c.name) ? 'num' : ''}>
+                      {c.name}
+                    </th>
+                  ))}
+                  <th>{L('Leave out, reason', '剔除及原因')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {list.map((i) => {
+                  const o = omit.get(i);
+                  return (
+                    <tr key={i} className={o ? 'left-out' : ''}>
+                      <th>{i + 1}</th>
+                      {d.columns.map((c) => {
+                        const e = edits.get(`${i}|${c.name}`);
+                        const v = c.values[i];
+                        const text = v === null ? '' : String(v);
+                        return (
+                          <td key={c.name} className={`${numeric.get(c.name) ? 'num' : ''}${e ? ' edited' : ''}`} title={e ? L(`was ${e.from ?? 'missing'}`, `原为 ${e.from ?? '缺失'}`) : undefined}>
+                            {cell?.row === i && cell.column === c.name ? (
+                              <input
+                                className="input cell-in"
+                                autoFocus
+                                defaultValue={text}
+                                aria-label={`${c.name}, ${i + 1}`}
+                                onFocus={(x) => x.target.select()}
+                                onBlur={(x) => change(i, c.name, x.target.value)}
+                                onKeyDown={(x) => {
+                                  if (x.key === 'Enter') (x.target as HTMLInputElement).blur();
+                                  if (x.key === 'Escape') ((x.target as HTMLInputElement).value = text), (x.target as HTMLInputElement).blur();
+                                }}
+                              />
+                            ) : (
+                              <button type="button" className={`cell${text ? '' : ' empty'}`} onClick={() => setCell({ row: i, column: c.name })}>
+                                {text || L('missing', '缺失')}
+                              </button>
+                            )}
+                          </td>
+                        );
+                      })}
+                      <td style={{ textDecoration: 'none' }}>
+                        <span className="inline-field">
+                          <input type="checkbox" checked={!!o} aria-label={L(`Leave out row ${i + 1}`, `剔除第 ${i + 1} 行`)} onChange={(e) => save(e.target.checked ? [...p.omit, { row: i, why: '' }] : p.omit.filter((x) => x.row !== i))} />
+                          {o && <TextInput value={o.why} placeholder={L('reason', '原因')} onChange={(why) => save(p.omit.map((x) => (x.row === i ? { ...x, why: why.slice(0, 500) } : x)))} />}
+                        </span>
                       </td>
-                    ))}
-                    <td style={{ textDecoration: 'none' }}>
-                      <span className="inline-field">
-                        <input type="checkbox" checked={!!o} aria-label={L(`Leave out row ${i + 1}`, `剔除第 ${i + 1} 行`)} onChange={(e) => save(e.target.checked ? [...p.omit, { row: i, why: '' }] : p.omit.filter((x) => x.row !== i))} />
-                        {o && <TextInput value={o.why} placeholder={L('reason', '原因')} onChange={(why) => save(p.omit.map((x) => (x.row === i ? { ...x, why: why.slice(0, 500) } : x)))} />}
-                      </span>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
     </section>
   );

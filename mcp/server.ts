@@ -4,7 +4,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { basename, extname, isAbsolute } from 'node:path';
 import { z } from 'zod';
 import { APP_VERSION, UserError, applyChange, editValue, emptyProject, type Change, type Options, type Project } from '../core/model.ts';
-import { efficiency, explain, isEfficient, prepare, productivity, threeStage, type Note, type UnitResult } from '../core/analysis.ts';
+import { compareModels, efficiency, explain, isEfficient, prepare, productivity, threeStage, type Note, type UnitResult } from '../core/analysis.ts';
 import { chain, coefOf, modelName, reportText, type Table } from '../core/report.ts';
 import type { Coefficient } from '../core/stats.ts';
 import type { Store } from '../app/store.ts';
@@ -15,15 +15,6 @@ import { saveFile } from '../app/server.ts';
 const r4 = (v: number | null | undefined) => (v === null || v === undefined || !Number.isFinite(v) ? null : Number(v.toPrecision(5)));
 /** Longest work one call may do: assistants give up on a tool after about a minute */
 const LIMIT_MS = 40_000;
-/** Ranks with ties averaged, and their correlation (Spearman) */
-function spearman(a: number[], b: number[]): number | null {
-  const rank = (v: number[]) => v.map((x) => v.filter((y) => y < x - 1e-9).length + (v.filter((y) => Math.abs(y - x) <= 1e-9).length + 1) / 2);
-  const [p, q] = [rank(a), rank(b)];
-  const m = (a.length + 1) / 2;
-  let [u, v, w] = [0, 0, 0];
-  p.forEach((x, i) => ((u += (x - m) * (q[i] - m)), (v += (x - m) ** 2), (w += (q[i] - m) ** 2)));
-  return v && w ? u / Math.sqrt(v * w) : null;
-}
 const rp = (v: number | null | undefined) => (v === null || v === undefined || !Number.isFinite(v) ? null : v < 0.0001 ? '<0.0001' : Number(v.toFixed(4)));
 
 export function createMcpServer(store: Store): McpServer {
@@ -271,25 +262,21 @@ Scores are relative: 1 means no other unit in this data does better, not that no
     },
     wrap((a: { project: string; models: (Opt & { without?: string[] })[]; period?: string; limit?: number }) => {
       const base = open(a.project).p;
-      const sets = [{ p: base, name: `A: ${modelName(base, 'en')} (saved)` }, ...a.models.map((m, i) => {
-        let { p } = withOptions(a.project, m);
-        const cut = (m.without ?? []).map((c) => find(base, c));
-        const keepRole = (l: string[]) => l.filter((c) => !cut.includes(c));
-        if (cut.length) p = { ...p, roles: { ...p.roles, inputs: keepRole(p.roles.inputs), outputs: keepRole(p.roles.outputs), bads: keepRole(p.roles.bads) } };
-        return { p, name: `${'BCDEF'[i]}: ${modelName(p, 'en')}${cut.length ? ` without ${cut.join(', ')}` : ''}` };
-      })];
-      const res = sets.map((x) => new Map(ofPeriod(efficiency({ ...x.p, options: { ...x.p.options, bootstrap: 0 } }).results, a.period).map((r) => [r.row, r])));
-      const rows = [...res[0].keys()].filter((k) => res.every((m) => m.get(k)?.eff !== null && m.get(k) !== undefined));
-      const many = new Set(rows.map((k) => res[0].get(k)!.period)).size > 1;
-      const move = (k: number) => Math.max(...res.map((m) => m.get(k)!.rank!)) - Math.min(...res.map((m) => m.get(k)!.rank!));
+      const variants = a.models.map((m) => {
+        const { p } = withOptions(a.project, m);
+        const { measure, orientation, rts } = p.options;
+        return { measure, orientation, rts, super: p.options.super, without: (m.without ?? []).map((c) => find(base, c)) };
+      });
+      if (a.period !== undefined) ofPeriod(prepare(base).rows, a.period);
+      const c = compareModels(base, variants, a.period?.trim());
+      const many = new Set(c.rows.map((x) => x.period)).size > 1;
       const lim = a.limit ?? 60;
-      const list = [...rows].sort((x, y) => move(y) - move(x));
       return {
-        models: sets.map((x, i) => { const v = rows.map((k) => res[i].get(k)!.eff!); return { model: x.name, mean_score: r4(v.reduce((s, q) => s + q, 0) / v.length), efficient: v.filter((q) => q >= 1 - 1e-6).length, ...(i ? { rank_correlation_with_A: r4(spearman(rows.map((k) => res[0].get(k)!.eff!), v)) } : {}) }; }),
-        compared: `${rows.length} observations scored by all models${rows.length < res[0].size ? `; ${res[0].size - rows.length} without a score in some model` : ''}`,
+        models: c.models.map((m, i) => ({ model: `${'ABCDEF'[i]}: ${modelName(m.p, 'en')}${m.without.length ? ` without ${m.without.join(', ')}` : ''}${i ? '' : ' (saved)'}`, mean_score: r4(m.mean), efficient: m.efficient, ...(i ? { rank_correlation_with_A: r4(m.rho) } : {}) })),
+        compared: `${c.rows.length} observations scored by all models${c.lost ? `; ${c.lost} without a score in some model` : ''}`,
         ranks: `within ${base.options.frontier === 'period' && many ? 'each period' : 'all'}; scores of different models are not comparable, ranks are`,
-        ...(list.length > lim ? { shown: `the ${lim} that move most of ${list.length}` } : {}),
-        units: list.slice(0, lim).map((k) => ({ unit: res[0].get(k)!.unit, ...(many ? { period: res[0].get(k)!.period } : {}), ...Object.fromEntries(res.map((m, i) => ['ABCDEF'[i], `${r4(m.get(k)!.eff)} (rank ${m.get(k)!.rank})`])) })),
+        ...(c.rows.length > lim ? { shown: `the ${lim} that move most of ${c.rows.length}` } : {}),
+        units: c.rows.slice(0, lim).map((x) => ({ unit: x.unit, ...(many ? { period: x.period } : {}), ...Object.fromEntries(x.eff.map((v, i) => ['ABCDEF'[i], `${r4(v)} (rank ${x.rank[i]})`])) })),
       };
     }),
   );

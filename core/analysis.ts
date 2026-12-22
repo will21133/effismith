@@ -8,6 +8,8 @@ export interface Note {
   code: string;
   en: string;
   zh: string;
+  /** Rows of the data it is about, from 0 */
+  rows?: number[];
 }
 export interface Row {
   /** Row of the data, from 0 */
@@ -77,11 +79,12 @@ export function prepare(p: Project): Prepared {
   const seen = new Map<string, Row[]>();
   for (const r of rows) seen.set(`${r.period}\u0000${r.unit}`, [...(seen.get(`${r.period}\u0000${r.unit}`) ?? []), r]);
   const twice = [...seen.values()].filter((l) => l.length > 1);
-  if (twice.length) notes.push({ level: 'warn', code: 'twice', en: `More than one row for ${list(twice.map((l) => `${l[0].unit}${times ? ` ${l[0].period}` : ''} (rows ${l.map((r) => r.row + 1).join(' and ')})`))}.${times ? ' Leave the superfluous row out.' : ' If the rows are years, choose the period column.'}`, zh: `${list(twice.map((l) => `${l[0].unit}${times ? ` ${l[0].period}` : ''}（第 ${l.map((r) => r.row + 1).join('、')} 行）`))} 有不止一行数据。${times ? '请剔除多余的行。' : '如果各行是不同年份，请指定时期列。'}` });
-  if (dropped.length) notes.push({ level: 'warn', code: 'dropped', en: `${dropped.length} row${dropped.length > 1 ? 's were' : ' was'} left out because a number is missing (${list(dropped.map((i) => `row ${i + 1}${names?.[i] ? `, ${names[i]}${times?.[i] ? ` ${times[i]}` : ''}` : ''}`))}).`, zh: `有 ${dropped.length} 行因缺少数值未使用（${list(dropped.map((i) => `第 ${i + 1} 行${names?.[i] ? `，${names[i]}${times?.[i] ? ` ${times[i]}` : ''}` : ''}`))}）。` });
+  if (twice.length) notes.push({ level: 'warn', code: 'twice', rows: twice.flatMap((l) => l.map((r) => r.row)), en: `More than one row for ${list(twice.map((l) => `${l[0].unit}${times ? ` ${l[0].period}` : ''} (rows ${l.map((r) => r.row + 1).join(' and ')})`))}.${times ? ' Leave the superfluous row out.' : ' If the rows are years, choose the period column.'}`, zh: `${list(twice.map((l) => `${l[0].unit}${times ? ` ${l[0].period}` : ''}（第 ${l.map((r) => r.row + 1).join('、')} 行）`))} 有不止一行数据。${times ? '请剔除多余的行。' : '如果各行是不同年份，请指定时期列。'}` });
+  if (dropped.length) notes.push({ level: 'warn', code: 'dropped', rows: dropped, en: `${dropped.length} row${dropped.length > 1 ? 's were' : ' was'} left out because a number is missing (${list(dropped.map((i) => `row ${i + 1}${names?.[i] ? `, ${names[i]}${times?.[i] ? ` ${times[i]}` : ''}` : ''}`))}).`, zh: `有 ${dropped.length} 行因缺少数值未使用（${list(dropped.map((i) => `第 ${i + 1} 行${names?.[i] ? `，${names[i]}${times?.[i] ? ` ${times[i]}` : ''}` : ''}`))}）。` });
   // A value in the wrong unit or with a slipped decimal point moves the whole frontier
   const mid = (v: number[]) => { const s = [...v].sort((a, b) => a - b); return s.length % 2 ? s[s.length >> 1] : (s[(s.length >> 1) - 1] + s[s.length >> 1]) / 2; };
   const odd: string[] = [];
+  const oddRows: number[] = [];
   used.forEach((c, k) => {
     const at = (r: Row) => [...r.q.x, ...r.q.y, ...r.q.b][k];
     const logs = rows.filter((r) => at(r) > 0).map((r) => Math.log(at(r)));
@@ -94,10 +97,11 @@ export function prepare(p: Project): Prepared {
       const same = rows.filter((q) => q.unit === r.unit && q !== r && at(q) > 0).map((q) => Math.log(at(q)));
       // Against its own other years when there are some, else against the other units
       const far = same.length >= 2 ? Math.abs(Math.log(v) - mid(same)) > Math.log(8) : Math.abs(Math.log(v) - m0) > Math.max(6 * spread, Math.log(20));
+      if (far) oddRows.push(r.row);
       if (far) odd.push(`${c} = ${v} (${r.unit}${r.period ? ` ${r.period}` : ''}, ${'row'} ${r.row + 1})`);
     }
   });
-  if (odd.length) notes.push({ level: 'warn', code: 'odd', en: `Far from what the other values suggest: ${list(odd, 5)}. A slipped decimal point or another unit? One wrong value can change the scores of many units.`, zh: `与其他数值相差悬殊：${list(odd, 5).replace(/, row /g, '，第 ').replace(/(第 \d+)\)/g, '$1 行)')}。是小数点或单位弄错了吗？一个错误的数值会影响很多单元的得分。` });
+  if (odd.length) notes.push({ level: 'warn', code: 'odd', rows: oddRows, en: `Far from what the other values suggest: ${list(odd, 5)}. A slipped decimal point or another unit? One wrong value can change the scores of many units.`, zh: `与其他数值相差悬殊：${list(odd, 5).replace(/, row /g, '，第 ').replace(/(第 \d+)\)/g, '$1 行)')}。是小数点或单位弄错了吗？一个错误的数值会影响很多单元的得分。` });
   const per = p.options.frontier === 'pooled' ? rows.length : Math.min(...periods.map((t) => rows.filter((r) => r.period === t).length));
   const m = roles.inputs.length;
   const s = roles.outputs.length + roles.bads.length;
@@ -196,6 +200,44 @@ export function efficiency(p: Project, pre = prepare(p), progress?: (done: numbe
     return { period: t, n: g.length, mean: mean(e), sd: sd(e), min: Math.min(...e), efficient: g.filter(isEfficient).length, crs: mean(num(g.map((r) => r.crs))), vrs: mean(num(g.map((r) => r.vrs))), scale: mean(num(g.map((r) => r.scale))) };
   });
   return { results, summary, notes };
+}
+
+/** Another way to measure, for comparison with the chosen one */
+export type Variant = Partial<Pick<Options, 'measure' | 'orientation' | 'rts' | 'super'>> & { without?: string[] };
+export interface Comparison {
+  models: { p: Project; without: string[]; mean: number; efficient: number; /** Spearman correlation of the scores with the first model */ rho: number | null }[];
+  /** Observations scored by all models, those whose rank moves most first */
+  rows: { unit: string; period: string; eff: number[]; rank: number[]; move: number }[];
+  /** Observations without a score in some model */
+  lost: number;
+}
+/** Correlation of ranks, ties averaged. */
+export function spearman(a: number[], b: number[]): number | null {
+  const rank = (v: number[]) => v.map((x) => v.filter((y) => y < x - 1e-9).length + (v.filter((y) => Math.abs(y - x) <= 1e-9).length + 1) / 2);
+  const [p, q] = [rank(a), rank(b)];
+  const m = (a.length + 1) / 2;
+  let [u, v, w] = [0, 0, 0];
+  p.forEach((x, i) => ((u += (x - m) * (q[i] - m)), (v += (x - m) ** 2), (w += (q[i] - m) ** 2)));
+  return v && w ? u / Math.sqrt(v * w) : null;
+}
+/** Do the conclusions depend on the model? The chosen model first, then the variants. */
+export function compareModels(p: Project, variants: Variant[], period?: string): Comparison {
+  const sets = [{ p, without: [] as string[] }, ...variants.map(({ without = [], ...o }) => {
+    const keep = (l: string[]) => l.filter((c) => !without.includes(c));
+    const r = p.roles;
+    const options = { ...p.options, ...o };
+    if (options.measure === 'radial' && options.orientation === 'non') options.orientation = 'in';
+    return { p: { ...p, options, roles: { ...r, inputs: keep(r.inputs), outputs: keep(r.outputs), bads: keep(r.bads) } }, without };
+  })];
+  const res = sets.map((x) => new Map(efficiency({ ...x.p, options: { ...x.p.options, bootstrap: 0 } }).results.filter((r) => period === undefined || r.period === period).map((r) => [r.row, r])));
+  const all = [...res[0].keys()];
+  const rows = all.filter((k) => res.every((m) => m.get(k) && m.get(k)!.eff !== null));
+  const eff = res.map((m) => rows.map((k) => m.get(k)!.eff!));
+  return {
+    models: sets.map((x, i) => ({ ...x, mean: mean(eff[i]), efficient: eff[i].filter((v) => v >= 1 - 1e-6).length, rho: i ? spearman(eff[0], eff[i]) : null })),
+    rows: rows.map((k) => { const l = res.map((m) => m.get(k)!); const rank = l.map((r) => r.rank!); return { unit: l[0].unit, period: l[0].period, eff: l.map((r) => r.eff!), rank, move: Math.max(...rank) - Math.min(...rank) }; }).sort((a, b) => b.move - a.move),
+    lost: all.length - rows.length,
+  };
 }
 
 export interface Productivity {

@@ -52,14 +52,25 @@ export function TableView({ x, cls, onRow }: { x: Table; cls?: (row: string[], j
   );
 }
 
-export function Notes({ list }: { list: Note[] }) {
+/** `onRows`: show the rows of the data that a note is about. */
+export function Notes({ list, onRows }: { list: Note[]; onRows?: (rows: number[]) => void }) {
   if (!list.length) return null;
   return (
     <ul className="notes">
       {list.map((n, i) => (
         <li key={i} className={n.level}>
           {n.level === 'warn' ? <AlertTriangle size={14} /> : <Info size={14} />}
-          <span>{L(n.en, n.zh)}</span>
+          <span>
+            {L(n.en, n.zh)}
+            {onRows && !!n.rows?.length && (
+              <>
+                {' '}
+                <button type="button" className="link" onClick={() => onRows(n.rows!)}>
+                  {n.rows.length > 1 ? L('Show the rows', '查看这些行') : L('Show the row', '查看该行')}
+                </button>
+              </>
+            )}
+          </span>
         </li>
       ))}
     </ul>
