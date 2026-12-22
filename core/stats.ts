@@ -11,6 +11,19 @@ export interface Coefficient {
   p: number | null;
 }
 
+/** Covariance that allows for dependence inside groups: V·(Σ s_g s_g′)·V with the usual G/(G − 1). `s`: scores of the observations. */
+function clustered(V: number[][], s: number[][], by: number[], factor = 1): number[][] {
+  const k = V.length;
+  const sums = new Map<number, number[]>();
+  s.forEach((r, i) => {
+    const g = sums.get(by[i]) ?? sums.set(by[i], new Array<number>(k).fill(0)).get(by[i])!;
+    r.forEach((v, j) => (g[j] += v));
+  });
+  const G = sums.size;
+  const half = [...sums.values()].map((g) => V.map((row) => row.reduce((t, v, j) => t + v * g[j], 0)));
+  return V.map((_, a) => V.map((_2, b) => (factor * G) / (G - 1) * half.reduce((t, h) => t + h[a] * h[b], 0)));
+}
+
 /** Inverse of a small symmetric matrix, or null when singular. */
 export function invert(M: number[][]): number[][] | null {
   const n = M.length;
@@ -41,7 +54,8 @@ export interface Ols {
   logLik: number;
 }
 /** Ordinary least squares; the first column is the intercept. */
-export function ols(y: number[], X: number[][], names: string[]): Ols | null {
+/** `by`: group of every observation, for clustered standard errors (t with G − 1 degrees of freedom). */
+export function ols(y: number[], X: number[][], names: string[], by?: number[]): Ols | null {
   const n = y.length;
   const k = X[0].length;
   if (n <= k) return null;
@@ -56,11 +70,13 @@ export function ols(y: number[], X: number[][], names: string[]): Ols | null {
   const mean = y.reduce((s, v) => s + v, 0) / n;
   const tss = y.reduce((s, v) => s + (v - mean) ** 2, 0);
   const s2 = rss / (n - k);
+  const C = by ? clustered(inv, X.map((r, i) => r.map((v) => v * residuals[i])), by, (n - 1) / (n - k)) : null;
+  const df = by ? new Set(by).size - 1 : n - k;
   return {
     coef: b.map((est, j) => {
-      const se = Math.sqrt(s2 * inv[j][j]);
+      const se = Math.sqrt(C ? C[j][j] : s2 * inv[j][j]);
       const z = se > 0 ? est / se : null;
-      return { name: names[j], est, se, z, p: z === null ? null : 2 * pt(-Math.abs(z), n - k) };
+      return { name: names[j], est, se, z, p: z === null ? null : 2 * pt(-Math.abs(z), df) };
     }),
     sigma: Math.sqrt(s2),
     r2: tss > 0 ? 1 - rss / tss : 0,
@@ -165,7 +181,7 @@ export interface Tobit {
   converged: boolean;
 }
 /** Regression for scores that pile up at a limit, for example efficiency at 1. */
-export function tobit(y: number[], X: number[][], names: string[], limit: { low?: number; high?: number }): Tobit | null {
+export function tobit(y: number[], X: number[][], names: string[], limit: { low?: number; high?: number }, by?: number[]): Tobit | null {
   const start = ols(y, X, names);
   if (!start) return null;
   // Work with standardised columns, so that the units of the variables do not matter
@@ -188,10 +204,10 @@ export function tobit(y: number[], X: number[][], names: string[], limit: { low?
     }
     return t;
   };
-  const slope = (cols: number) => (p: number[]) => {
+  const slope = (cols: number) => (p: number[], only?: number) => {
     const s = Math.exp(p[cols]);
     const g = new Array<number>(cols + 1).fill(0);
-    for (let i = 0; i < y.length; i++) {
+    for (let i = only ?? 0; i < (only === undefined ? y.length : only + 1); i++) {
       let mu = 0;
       for (let j = 0; j < cols; j++) mu += p[j] * Z[i][j];
       let dm: number;
@@ -217,13 +233,14 @@ export function tobit(y: number[], X: number[][], names: string[], limit: { low?
   const b0 = start.coef.map((c) => c.est);
   const s0 = Math.log(Math.max(1e-6, start.sigma));
   const zb = b0.map((b, j) => (j ? b * sd[j] : b + b0.reduce((s, q, l) => s + (l ? q * m[l] : 0), 0)));
-  const r = maximise(like(k), [...zb, s0], slope(k));
-  const nil = k > 1 ? maximise(like(1), [y.reduce((a, b) => a + b, 0) / y.length, s0], slope(1)) : null;
+  const r = maximise(like(k), [...zb, s0], (p) => slope(k)(p));
+  const nil = k > 1 ? maximise(like(1), [y.reduce((a, b) => a + b, 0) / y.length, s0], (p) => slope(1)(p)) : null;
   // Back to the original units
   const T = Array.from({ length: k }, (_, a) => Array.from({ length: k }, (_2, b) => (a === b ? 1 / sd[a] : a === 0 ? -m[b] / sd[b] : 0)));
   const est = T.map((row) => row.reduce((s, v, j) => s + v * r.x[j], 0));
-  const V = r.vcov;
-  const lr = nil ? 2 * (r.value - nil.value) : null;
+  const V = by && r.vcov ? clustered(r.vcov, y.map((_, i) => slope(k)(r.x, i)), by) : r.vcov;
+  // The likelihood ratio test assumes independent observations
+  const lr = nil && !by ? 2 * (r.value - nil.value) : null;
   return {
     coef: est.map((e, a) => {
       let v = 0;

@@ -50,10 +50,22 @@ test('directional distance function and Malmquist–Luenberger index as in R', (
       // The targets can be reached with the reference units
       s.forEach((x, i) => u[i].b.forEach((_, k) => near(x.peers.reduce((t, p) => t + p.w * u[p.j].b[k], 0), x.target.b[k], `undesirable output of the reference ${i}`, 1e-5)));
     }
+  D.scores(u, { measure: 'ddf', orientation: 'out', rts: 'crs', disposal: 'free' }).forEach((x, i) => near(x.eff, f.ddf_free[i], `free disposal ${i}`));
   const years = [...new Set(col('year'))].sort();
   const panel = years.map((t) => rows.filter((i) => col('year')[i] === t).map((i) => unit(i, true)));
   D.malmquist(panel, { measure: 'ddf', orientation: 'out' }, 'adjacent').forEach((c, k) => { near(c.m, f.ml.mi[k], `ML ${k}`); near(c.ec, f.ml.ec[k], `ML efficiency ${k}`); });
   D.malmquist(panel, { measure: 'ddf', orientation: 'out' }, 'global').forEach((c, k) => near(c.m, f.ml_global.mi[k], `global ML ${k}`));
+});
+
+test('standard errors clustered by unit as in R (sandwich)', () => {
+  const f = JSON.parse(file('reference_ddf.json')).cluster;
+  const firm = cols.find((c) => c.name === 'firm')!.values as string[];
+  const order = [...rows].sort((a, b) => col('year')[a] - col('year')[b] || a - b);
+  const X = order.map((i) => [1, col('age')[i], col('region')[i], col('density')[i]]);
+  const names = ['Intercept', 'age', 'region', 'density'];
+  const by = order.map((i) => firm.indexOf(firm[i]));
+  S.tobit(f.y, X, names, { high: 1 }, by)!.coef.forEach((c, j) => near(c.se, f.tobit[j], `tobit ${c.name}`, 1e-4));
+  S.ols(f.y, X, names, by)!.coef.forEach((c, j) => near(c.se, f.ols[j], `ols ${c.name}`));
 });
 
 test('CCR, BCC and the other returns to scale, both directions, slacks and super-efficiency as in R', () => {

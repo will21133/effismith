@@ -65,7 +65,7 @@ test('from a file to a report, saved for the app', async () => {
   assert.ok(Math.abs(mm.tfp - mm.efficiency_change * mm.technical_change) < 1e-3);
   assert.ok(Math.abs(r.data.cumulative.tfp - r.data.by_period.reduce((a: number, x: any) => a * x.tfp, 1)) < 1e-3);
   r = await call('explain_efficiency', { project: 'Buses' });
-  assert.ok(r.data.coefficients.find((c: any) => c.variable === 'Density').p < 0.01 || r.data.coefficients.find((c: any) => c.variable === 'Density').p === '<0.0001');
+  assert.ok(r.data.coefficients.find((c: any) => c.variable === 'Density').p < 0.05 || r.data.coefficients.find((c: any) => c.variable === 'Density').p === '<0.0001');
   r = await call('three_stage', { project: 'Buses' });
   assert.equal(r.data.scores.length, 22);
   assert.ok(r.data.scores.every((x: any) => x.period === '2024'));
@@ -139,7 +139,7 @@ test('nothing is dropped or changed in silence', async () => {
   assert.ok(fuel > 0);
   r = await call('correct_values', { project: 'Odd', corrections: [{ row: 31, column: 'fuel', value: 100 }] });
   assert.equal(r.data.corrected[0].name, 'Iris Buses 2022');
-  assert.match((await call('report', { project: 'Odd' })).text, /1 value was corrected before the analysis \(Fuel of Iris Buses 2022 from \d+ to 100\)/);
+  assert.match((await call('report', { project: 'Odd' })).text, /1 value was corrected before the analysis \(Fuel of Iris Buses 2022 from \d+ to 100: \[give the reason\]\)/);
   assert.match(readFileSync((await call('export', { project: 'Odd', kind: 'r' })).data.saved, 'utf8'), /d\[31, "Fuel"\] <- 100/);
   // A column that changes sides is named
   r = await call('set_roles', { project: 'Odd', outputs: ['Passengers', 'Fuel'] });
@@ -152,6 +152,31 @@ test('nothing is dropped or changed in silence', async () => {
   assert.equal(r.data.models.length, 3);
   assert.ok(r.data.models[1].rank_correlation_with_A < 1 && r.data.models[1].rank_correlation_with_A > 0.3);
   assert.equal((await call('get_project', { project: 'Odd' })).data.options.rts, 'vrs');
+});
+
+test('a call that fails leaves the model as it was; dirty units are not praised', async () => {
+  const before = (await call('get_project', { project: 'Odd' })).data.options;
+  for (const [tool, a] of [
+    ['productivity_change', { index: 'global', unit: 'Nowhere' }],
+    ['productivity_change', { measure: 'sbm', orientation: 'non', unit: 'Nowhere' }],
+    ['measure_efficiency', { measure: 'ddf', bootstrap: 1000 }],
+    ['measure_efficiency', { bootstrap: 5 }],
+    ['measure_efficiency', { undesirable_disposal: 'free' }],
+    ['measure_efficiency', { returns_to_scale: 'crs', period: '1999' }],
+  ] as const) assert.ok((await call(tool, { project: 'Odd', ...a })).error, `${tool} ${JSON.stringify(a)}`);
+  assert.deepEqual((await call('get_project', { project: 'Odd' })).data.options, before);
+  const f = join(dir, 'dirty.csv');
+  // F makes as much as the others, with far more smoke
+  writeFileSync(f, 'plant,staff,goods,smoke\nA,10,10,5\nB,10,9,6\nC,20,18,9\nD,15,11,8\nE,12,8,7\nF,10,9.5,40\n');
+  await call('create_project', { name: 'Smoke' });
+  await call('import_data', { project: 'Smoke', path: f });
+  await call('set_roles', { project: 'Smoke', unit: 'plant', inputs: ['staff'], outputs: ['goods'], undesirable_outputs: ['smoke'] });
+  let r = await call('measure_efficiency', { project: 'Smoke', measure: 'ddf', returns_to_scale: 'crs' });
+  assert.equal(r.data.scores.find((x: any) => x.unit === 'F').score, 1);
+  assert.match(r.data.findings.join(' '), /weak disposability.*F \(0\.95/);
+  r = await call('measure_efficiency', { project: 'Smoke', undesirable_disposal: 'free' });
+  assert.ok(r.data.scores.find((x: any) => x.unit === 'F').score < 0.96);
+  assert.ok(!/weak disposability/.test(r.data.findings.join(' ')));
 });
 
 test('super-efficiency leaves scale efficiency and its conclusion alone', async () => {

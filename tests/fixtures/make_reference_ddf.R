@@ -28,4 +28,12 @@ for (t in 1:(T - 1)) {
 }
 res$ml <- list(mi = ml, ec = ec)
 w <- 1 + D(d, d); res$ml_global <- list(mi = w[1:(n * (T - 1))] / w[-(1:n)])
+# The same with freely disposable undesirable outputs
+free <- function(o, ref) { A <- rbind(cbind(t(as.matrix(ref[, inp])), 0, 0), cbind(t(as.matrix(ref[, out])), -unlist(o[out]), unlist(o[out])), c(ref[[bad]], o[[bad]], -o[[bad]])); lp("max", c(rep(0, nrow(ref)), 1, -1), A, c("<=", "<=", "<=", ">=", ">=", "<="), unlist(o[c(inp, out, bad)]), scale = 196)$objval }
+res$ddf_free <- 1 / (1 + sapply(seq_len(nrow(a)), function(i) free(a[i, ], a)))
+# Second stage with standard errors clustered by firm
+suppressPackageStartupMessages({ library(AER); library(sandwich) })
+d$y <- pmin(1, d$sales / d$labour / quantile(d$sales / d$labour, .7))
+v <- function(m) unname(sqrt(diag(vcovCL(m, d$firm)))[1:4])
+res$cluster <- list(y = d$y, tobit = v(tobit(y ~ age + region + density, left = -Inf, right = 1, data = d)), ols = v(lm(y ~ age + region + density, data = d)))
 write(toJSON(res, digits = 12, auto_unbox = TRUE, na = "null"), file.path(dir, "reference_ddf.json"))

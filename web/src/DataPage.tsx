@@ -185,6 +185,8 @@ function Rows({ ctx, only, setOnly }: { ctx: Ctx; only: number[] | null; setOnly
     }
     apply({ data: editValue(d, row, column, to) }, L('Correct a value', '更正数值'));
   };
+  const why = (row: number, column: string, text: string) => apply({ data: { ...d, edits: d.edits!.map((e) => (e.row === row && e.column === column ? { ...e, why: text.slice(0, 500) || undefined } : e)) } }, L('Reason', '原因'));
+  const nameOf = (row: number) => [p.roles.unit, p.roles.period].map((c) => (c ? d.columns.find((x) => x.name === c)?.values[row] : null)).filter((x) => x !== null && x !== undefined).join(' ');
   const list = only ? only.filter((i) => i < n) : at === null ? [] : Array.from({ length: Math.min(PAGE, n - at) }, (_, k) => at + k);
   return (
     <section className="result-table" ref={box}>
@@ -215,6 +217,21 @@ function Rows({ ctx, only, setOnly }: { ctx: Ctx; only: number[] | null; setOnly
       {at !== null && (
         <>
           <p className="muted small">{L('Click a value to correct it. Your file stays as it is; the report says what was changed. Row 1 is the first row below the column names, so it is row 2 in Excel.', '点击数值即可更正。原文件不会改动，报告会写明改了什么。第 1 行指列名下面的第一行，即 Excel 中的第 2 行。')}</p>
+          {edits.size > 0 && (
+            <ul className="edits">
+              {[...edits.values()].map((e) => (
+                <li key={`${e.row}|${e.column}`}>
+                  <span>
+                    {L('Row', '第')} {e.row + 1}{L('', ' 行')} {nameOf(e.row)}, <b>{e.column}</b>: {String(e.from ?? L('missing', '缺失'))} → {String(e.to ?? L('missing', '缺失'))}
+                  </span>
+                  <TextInput value={e.why ?? ''} placeholder={L('Why is this right? For the report', '为什么这样改？写入报告')} onChange={(x) => why(e.row, e.column, x)} />
+                  <button type="button" className="link small" onClick={() => apply({ data: editValue(d, e.row, e.column, e.from) }, L('Correct a value', '更正数值'))}>
+                    {L('Put back', '还原')}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
           <div className="table-wrap rows-view">
             <table className="table">
               <thead>

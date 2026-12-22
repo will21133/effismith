@@ -16,6 +16,8 @@ export interface Model {
   rts: Rts;
   /** Leave the unit out of its own reference set, so that efficient units can be ranked */
   super?: boolean;
+  /** Directional distance only. weak: cutting undesirable outputs costs outputs (equality). free: they can simply be lower */
+  disposal?: 'weak' | 'free';
 }
 export interface Score {
   /** 1 = efficient; above 1 only with super-efficiency or against another period. null: no solution */
@@ -118,7 +120,7 @@ function radial(o: Unit, ref: Unit[], q: Model, skip: number, quick: boolean, me
 
 /**
  * Directional distance function: the largest β with outputs (1 + β)y and undesirable outputs (1 − β)b, and inputs (1 − β)x when not oriented.
- * Undesirable outputs are weakly disposable (equality): they cannot be cut for free. The score is 1 / (1 + β), so the Malmquist formulas give the Malmquist–Luenberger index.
+ * Undesirable outputs are weakly disposable (equality), so they cannot be cut for free, unless `disposal` is free. The score is 1 / (1 + β), so the Malmquist formulas give the Malmquist–Luenberger index.
  */
 function directional(o: Unit, ref: Unit[], q: Model, skip: number, quick: boolean): Score {
   const { rts } = q;
@@ -126,6 +128,7 @@ function directional(o: Unit, ref: Unit[], q: Model, skip: number, quick: boolea
   const s = o.y.length;
   const u = o.b.length;
   const gx = q.orientation === 'non' ? 1 : 0;
+  const free = q.disposal === 'free';
   const nr = m + s + u + (rts === 'crs' ? 0 : 1);
   const idx = ref.map((_, j) => j).filter((j) => j !== skip);
   const one = rts === 'crs' ? [] : [1];
@@ -134,15 +137,16 @@ function directional(o: Unit, ref: Unit[], q: Model, skip: number, quick: boolea
     const l = idx.map((j) => R.add([...ref[j].x.map((v, i): [number, number] => [i, v]), ...ref[j].y.map((v, r): [number, number] => [m + r, v]), ...ref[j].b.map((v, r): [number, number] => [m + s + r, v]), ...(rts === 'crs' ? [] : ([[m + s + u, 1]] as [number, number][]))]));
     const sx = o.x.map((_, i) => R.add([[i, 1]], beta === null ? 0 : -1));
     const sy = o.y.map((_, r) => R.add([[m + r, -1]], beta === null ? 0 : -1));
+    const sb = free ? o.b.map((_, r) => R.add([[m + s + r, 1]], beta === null ? 0 : -1)) : [];
     if (one.length) returns(R, rts, m + s + u);
     if (beta === null) {
       const dir = (k: number): [number, number][] => [...(gx ? o.x.map((v, i): [number, number] => [i, k * v]) : []), ...o.y.map((v, r): [number, number] => [m + r, -k * v]), ...o.b.map((v, r): [number, number] => [m + s + r, k * v])];
       // β may be negative: against another period, or without the unit itself
       const up = R.add(dir(1), -1);
       const down = R.add(dir(-1), 1);
-      return { r: solveLP({ cols: R.cols, c: R.c, b: [...o.x, ...o.y, ...o.b, ...one] }), l, sx, sy, up, down };
+      return { r: solveLP({ cols: R.cols, c: R.c, b: [...o.x, ...o.y, ...o.b, ...one] }), l, sx, sy, sb, up, down };
     }
-    return { r: solveLP({ cols: R.cols, c: R.c, b: [...o.x.map((v) => v * (1 - gx * beta)), ...o.y.map((v) => v * (1 + beta)), ...o.b.map((v) => v * (1 - beta)), ...one] }), l, sx, sy, up: -1, down: -1 };
+    return { r: solveLP({ cols: R.cols, c: R.c, b: [...o.x.map((v) => v * (1 - gx * beta)), ...o.y.map((v) => v * (1 + beta)), ...o.b.map((v) => v * (1 - beta)), ...one] }), l, sx, sy, sb, up: -1, down: -1 };
   };
   const first = build(null);
   if (first.r.status !== 'optimal') return none(o);
@@ -157,11 +161,12 @@ function directional(o: Unit, ref: Unit[], q: Model, skip: number, quick: boolea
   const z = use.r.x;
   const X = use.sx.map((k, i) => clean(z[k], o.x[i] || 1));
   const Y = use.sy.map((k, i) => clean(z[k], o.y[i] || 1));
+  const B = free ? use.sb.map((k, i) => clean(z[k], o.b[i] || 1)) : zero(u);
   return {
     eff,
     peers: idx.map((j, a) => ({ j, w: z[use.l[a]] })).filter((p) => p.w > 1e-7),
-    slack: { x: X, y: Y, b: zero(u) },
-    target: { x: o.x.map((v, i) => v * (1 - gx * beta) - X[i]), y: o.y.map((v, i) => v * (1 + beta) + Y[i]), b: o.b.map((v) => v * (1 - beta)) },
+    slack: { x: X, y: Y, b: B },
+    target: { x: o.x.map((v, i) => v * (1 - gx * beta) - X[i]), y: o.y.map((v, i) => v * (1 + beta) + Y[i]), b: o.b.map((v, i) => v * (1 - beta) - B[i]) },
     sum: use.l.reduce((t, a) => t + z[a], 0),
   };
 }
@@ -291,9 +296,9 @@ export const frontier = (ref: Unit[], q: Model): number[] => {
 
 export type Scale = 'constant' | 'increasing' | 'decreasing';
 /** Technical efficiency split into pure technical and scale efficiency, and the nature of returns to scale. */
-export function scaleEfficiency(units: Unit[], q: Pick<Model, 'measure' | 'orientation'>): { crs: number | null; vrs: number | null; scale: number | null; rts: Scale | null }[] {
+export function scaleEfficiency(units: Unit[], q: Pick<Model, 'measure' | 'orientation' | 'disposal'>): { crs: number | null; vrs: number | null; scale: number | null; rts: Scale | null }[] {
   // Always from ordinary scores: with super-efficiency the ratio would mean nothing
-  const run = (rts: Rts) => against(units, units, { measure: q.measure, orientation: q.orientation, rts }, true, true).map((s) => s);
+  const run = (rts: Rts) => against(units, units, { measure: q.measure, orientation: q.orientation, disposal: q.disposal, rts }, true, true).map((s) => s);
   const [c, v, d] = [run('crs'), run('vrs'), run('nirs')];
   return units.map((_, i) => {
     const [a, b, e] = [c[i].eff, v[i].eff, d[i].eff];
@@ -318,10 +323,10 @@ export interface Change {
   sec: number | null;
 }
 /** Malmquist index. `adjacent`: Färe, Grosskopf, Norris and Zhang (1994). `global`: one frontier of all periods (Pastor and Lovell 2005). */
-export function malmquist(panel: Unit[][], q: Pick<Model, 'measure' | 'orientation'>, kind: 'adjacent' | 'global'): Change[] {
+export function malmquist(panel: Unit[][], q: Pick<Model, 'measure' | 'orientation' | 'disposal'>, kind: 'adjacent' | 'global'): Change[] {
   const all = panel.flat();
   const n = panel[0].length;
-  const run = (units: Unit[], ref: Unit[], rts: Rts) => against(units, ref, { measure: q.measure, orientation: q.orientation, rts }, units === ref, true).map((s) => s.eff);
+  const run = (units: Unit[], ref: Unit[], rts: Rts) => against(units, ref, { measure: q.measure, orientation: q.orientation, disposal: q.disposal, rts }, units === ref, true).map((s) => s.eff);
   const wide = kind === 'global' ? run(all, all, 'crs') : null;
   const own = panel.map((p, t) => {
     const c = run(p, p, 'crs');

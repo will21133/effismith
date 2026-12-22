@@ -144,6 +144,8 @@ export interface UnitResult {
   /** How often it serves as a reference for others */
   used: number;
   boot?: Boot | null;
+  /** Efficient beyond comparison: no super-efficiency score exists */
+  top?: boolean;
 }
 export interface Efficiency {
   results: UnitResult[];
@@ -151,11 +153,11 @@ export interface Efficiency {
   notes: Note[];
 }
 
-const modelOf = (o: Options): Model => ({ measure: o.measure, orientation: o.orientation, rts: o.rts, super: o.super });
+const modelOf = (o: Options): Model => ({ measure: o.measure, orientation: o.orientation, rts: o.rts, super: o.super, disposal: o.disposal });
 const mean = (v: number[]) => (v.length ? v.reduce((a, b) => a + b, 0) / v.length : NaN);
 const sd = (v: number[]) => (v.length > 1 ? Math.sqrt(v.reduce((a, b) => a + (b - mean(v)) ** 2, 0) / (v.length - 1)) : NaN);
 const num = (v: (number | null)[]) => v.filter((x): x is number => x !== null);
-export const isEfficient = (r: Pick<UnitResult, 'eff'>) => r.eff !== null && r.eff >= 1 - 1e-6;
+export const isEfficient = (r: Pick<UnitResult, 'eff' | 'top'>) => r.top === true || (r.eff !== null && r.eff >= 1 - 1e-6);
 
 /** Scores of the rows given; every frontier (period, or all together) on its own. */
 export function efficiency(p: Project, pre = prepare(p), progress?: (done: number, of: number) => void): Efficiency {
@@ -164,11 +166,13 @@ export function efficiency(p: Project, pre = prepare(p), progress?: (done: numbe
   const notes = [...pre.notes];
   const results: UnitResult[] = [];
   let done = 0;
+  const dirty: { unit: string; period: string; free: number }[] = [];
   for (const g of groups) {
     const u = g.map((r) => r.q);
     if (u.length < 2) continue;
     const s = scores(u, modelOf(o));
     const se = scaleEfficiency(u, o);
+    if (o.measure === 'ddf' && o.disposal === 'weak' && p.roles.bads.length) scores(u, { ...modelOf(o), super: false, disposal: 'free' }).forEach((x, i) => { if ((s[i].eff === null || s[i].eff! >= 1 - 1e-6) && x.eff !== null && x.eff < 0.99) dirty.push({ unit: g[i].unit, period: g[i].period, free: x.eff }); });
     const used = new Array<number>(u.length).fill(0);
     s.forEach((x, i) => x.peers.forEach((q) => q.j !== i && used[q.j]++));
     const boot = o.bootstrap && o.measure === 'radial' ? bootstrap(u, modelOf(o), o.bootstrap, o.seed, 0.95, (k) => k % 20 === 0 && progress?.(done + k, groups.length * o.bootstrap)) : null;
@@ -185,9 +189,16 @@ export function efficiency(p: Project, pre = prepare(p), progress?: (done: numbe
         ...se[i],
         rank: s[i].eff === null ? null : order.findIndex((v) => v <= s[i].eff! + 1e-9) + 1,
         used: used[i],
+        ...(o.super && s[i].eff === null ? { top: true } : {}),
         ...(boot ? { boot: boot[i] } : {}),
       }),
     );
+  }
+  if (dirty.length) {
+    const n = (f: (x: (typeof dirty)[number]) => string) => list([...dirty].sort((a, b) => a.free - b.free).map(f), 5);
+    const bads = p.roles.bads.join(', ');
+    const zhBads = `${/^[!-~]/.test(bads) ? ' ' : ''}${bads.replace(/, /g, '、')}${/[!-~]$/.test(bads) ? ' ' : ''}`;
+    notes.push({ level: 'warn', code: 'dirty', en: `${dirty.length} score${dirty.length > 1 ? 's' : ''} of 1 or more rest${dirty.length > 1 ? '' : 's'} only on the assumption that cutting ${bads} always costs output (weak disposability, usual with this model): ${n((x) => `${x.unit}${x.period ? ` ${x.period}` : ''} (${x.free.toFixed(3)} without it)`)}. Others do better with less ${bads}. Do not call these units efficient without a word on this; the option “undesirable outputs can simply be lower” (free disposability) removes the effect.`, zh: `有 ${dirty.length} 个得分达到 1，只是因为模型假定减少${zhBads}一定要牺牲产出（弱可处置性，这个模型的常用假定）：${n((x) => `${x.unit}${x.period ? ` ${x.period}` : ''}（去掉该假定为 ${x.free.toFixed(3)}）`).replace(/）, /g, '）、')}。其他单元以更少的${zhBads}做得更好。不要不加说明就称它们有效；改用“非期望产出可以自由减少”（强可处置性）可以消除这种影响。` });
   }
   const fail = results.filter((r) => r.eff === null);
   if (fail.length) {
@@ -197,7 +208,7 @@ export function efficiency(p: Project, pre = prepare(p), progress?: (done: numbe
     const en = list([...by].map(([u, t]) => (pre.periods.length < 2 ? u : t.length === pre.periods.length ? `${u} (every period)` : `${u} (${t.join(', ')})`)));
     const zh = list([...by].map(([u, t]) => (pre.periods.length < 2 ? u : t.length === pre.periods.length ? `${u}（所有时期）` : `${u}（${t.join('、')}）`)));
     const way = o.measure === 'radial' ? ['constant returns to scale or SBM', '规模报酬不变或 SBM'] : ['constant returns to scale', '规模报酬不变'];
-    notes.push(o.super ? { level: 'warn', code: 'infeasible', en: `No super-efficiency score exists for ${en}: with these returns to scale no combination of the others can match ${fail.length > 1 ? 'them' : 'it'}. Report this${o.measure === 'ddf' ? '.' : `, or use ${way[0]}.`}`, zh: `${zh} 没有超效率值：在当前规模报酬假设下，其他单元的任何组合都达不到它的水平。请在文中说明${o.measure === 'ddf' ? '。' : `，或改用${way[1]}。`}` } : { level: 'warn', code: 'infeasible', en: `No score could be computed for ${en}.`, zh: `${zh} 无法计算得分。` });
+    notes.push(o.super ? { level: 'warn', code: 'infeasible', en: `No super-efficiency score exists for ${en}: with these returns to scale no combination of the others can match ${fail.length > 1 ? 'them' : 'it'}${o.measure === 'ddf' && o.disposal === 'weak' && p.roles.bads.length ? ' (that includes its undesirable outputs, which count as fixed to the outputs here; it is no praise in itself)' : ''}. Report this${o.measure === 'ddf' ? '.' : `, or use ${way[0]}.`}`, zh: `${zh} 没有超效率值：在当前规模报酬假设下，其他单元的任何组合都达不到它的水平。请在文中说明${o.measure === 'ddf' ? '。' : `，或改用${way[1]}。`}` } : { level: 'warn', code: 'infeasible', en: `No score could be computed for ${en}.`, zh: `${zh} 无法计算得分。` });
   }
   if (o.measure === 'ddf') notes.push({ level: 'info', code: 'ddf', en: `The score is 1 / (1 + β). β is the share by which outputs could rise while ${[...(p.roles.bads.length ? ['undesirable outputs'] : []), ...(o.orientation === 'non' ? ['inputs'] : [])].join(' and ') || 'inputs do not rise'}${p.roles.bads.length || o.orientation === 'non' ? ' fall by the same share' : ''}: β = 1 / score − 1.`, zh: `得分为 1 / (1 + β)。β 是产出可以增加${p.roles.bads.length || o.orientation === 'non' ? `、同时${[...(p.roles.bads.length ? ['非期望产出'] : []), ...(o.orientation === 'non' ? ['投入'] : [])].join('和')}可以减少` : ''}的同一比例：β = 1 / 得分 − 1。` });
   if (results.some((r) => r.boot)) notes.push({ level: 'info', code: 'interval', en: 'The intervals lie below the scores, also for units that score 1, and that is no mistake: the best units in the data are not the best possible, so every score is somewhat too high. The bootstrap estimates by how much.', zh: '区间低于得分（包括得分为 1 的单元），这不是错误：数据中最好的单元并不是可能达到的最好水平，因此所有得分都偏高，自助法估计的正是偏高多少。' });
@@ -259,7 +270,7 @@ export interface Productivity {
   periods: string[];
   changes: Change[];
   byPeriod: { from: string; to: string; m: number | null; ec: number | null; tc: number | null; pec: number | null; sec: number | null }[];
-  byUnit: { unit: string; m: number | null; ec: number | null; tc: number | null; pec: number | null; sec: number | null }[];
+  byUnit: { unit: string; /** Pairs of periods with a value */ n: number; m: number | null; ec: number | null; tc: number | null; pec: number | null; sec: number | null }[];
   total: { m: number | null; ec: number | null; tc: number | null; pec: number | null; sec: number | null };
   notes: Note[];
 }
@@ -283,14 +294,14 @@ export function productivity(p: Project, pre = prepare(p)): Productivity {
   if (o.measure === 'sbm' && o.index === 'adjacent') notes.push({ level: 'info', code: 'global', en: 'With SBM the index uses one global frontier for all periods.', zh: 'SBM 模型下，指数使用所有时期共同的全局前沿。' });
   const changes = malmquist(panel, o, kind);
   const bad = changes.filter((c) => c.m === null);
-  if (bad.length) notes.push({ level: 'warn', code: 'undefined', en: `${bad.length} index value${bad.length > 1 ? 's' : ''} could not be computed, because a unit lies outside what the other period's frontier can describe; the averages are over the other ${changes.length - bad.length}. Say so in the paper.${kind === 'adjacent' ? ' The global frontier always has a solution.' : ''}`, zh: `有 ${bad.length} 个指数值无法计算，因为该单元超出了另一时期前沿面能描述的范围；平均值按其余 ${changes.length - bad.length} 个计算，请在文中说明。${kind === 'adjacent' ? '改用全局前沿则总有解。' : ''}` });
+  if (bad.length) notes.push({ level: 'warn', code: 'undefined', en: `${bad.length} index value${bad.length > 1 ? 's' : ''} could not be computed, because a unit lies outside what the other period's frontier can describe; the averages are over the other ${changes.length - bad.length}. Say so in the paper.${kind === 'adjacent' ? ' The global frontier always has a solution.' : ''}${o.measure === 'ddf' && o.disposal === 'weak' && kind === 'adjacent' ? ' Free disposability of undesirable outputs also makes this rarer.' : ''}`, zh: `有 ${bad.length} 个指数值无法计算，因为该单元超出了另一时期前沿面能描述的范围；平均值按其余 ${changes.length - bad.length} 个计算，请在文中说明。${kind === 'adjacent' ? '改用全局前沿则总有解。' : ''}` });
   return {
     units,
     gone,
     periods: pre.periods,
     changes,
     byPeriod: pre.periods.slice(1).map((to, t) => ({ from: pre.periods[t], to, ...parts(changes.filter((c) => c.t === t)) })),
-    byUnit: units.map((unit, i) => ({ unit, ...parts(changes.filter((c) => c.unit === i)) })),
+    byUnit: units.map((unit, i) => { const l = changes.filter((c) => c.unit === i); return { unit, n: l.filter((c) => c.m !== null).length, ...parts(l) }; }),
     total: parts(changes),
     notes,
   };
@@ -302,27 +313,35 @@ export interface Explained {
   ols?: Ols;
   truncated?: Truncated;
   n: number;
+  /** Number of units, when the standard errors are clustered by unit */
+  clusters?: number;
   notes: Note[];
 }
 /** Which circumstances go with higher efficiency? */
 export function explain(p: Project, pre = prepare(p), e = efficiency({ ...p, options: { ...p.options, bootstrap: 0 } }, pre)): Explained {
   const env = p.roles.env;
   if (!env.length) throw new UserError('Choose at least one environmental variable.', '请至少选择一个环境变量。');
-  const by = new Map(pre.rows.map((r) => [r.row, r]));
-  const use = e.results.filter((r) => r.eff !== null && !by.get(r.row)!.env.some(Number.isNaN));
+  const rowOf = new Map(pre.rows.map((r) => [r.row, r]));
+  const use = e.results.filter((r) => r.eff !== null && !rowOf.get(r.row)!.env.some(Number.isNaN));
   const notes: Note[] = [];
   const lost = e.results.length - use.length;
   if (lost) notes.push({ level: 'warn', code: 'lost', en: `${lost} row${lost > 1 ? 's' : ''} without a score or an environmental value ${lost > 1 ? 'are' : 'is'} not used.`, zh: `有 ${lost} 行没有得分或缺少环境变量，未使用。` });
   if (use.length < env.length + 10) notes.push({ level: 'warn', code: 'small', en: `Only ${use.length} observations for ${env.length} variables: treat the regression with caution.`, zh: `只有 ${use.length} 个观测、${env.length} 个变量，回归结果请谨慎看待。` });
   const y = use.map((r) => r.eff!);
-  const X = use.map((r) => [1, ...by.get(r.row)!.env]);
+  const X = use.map((r) => [1, ...rowOf.get(r.row)!.env]);
   const names = ['Intercept', ...env];
   const cap = !p.options.super;
+  // The same unit in several years is not new evidence every time
+  const ids = [...new Set(use.map((r) => r.unit))];
+  const again = ids.length < use.length;
+  const by = again && p.options.cluster && ids.length > env.length + 2 ? use.map((r) => ids.indexOf(r.unit)) : undefined;
+  if (again && !by) notes.push({ level: 'warn', code: 'repeat', en: `${use.length} rows come from only ${ids.length} units, but the standard errors treat them as independent: they are probably too small${p.options.cluster ? '' : '. Cluster them by unit'}.`, zh: `${use.length} 行数据只来自 ${ids.length} 个单元，而标准误把它们当作相互独立，很可能偏小${p.options.cluster ? '' : '。请按单元聚类'}。` });
+  if (by && p.options.second === 'truncated') notes.push({ level: 'warn', code: 'repeat', en: `${use.length} rows come from only ${ids.length} units. This method simulates independent rows, so its standard errors are probably too small; compare with Tobit, where they are clustered by unit.`, zh: `${use.length} 行数据只来自 ${ids.length} 个单元。该方法按各行相互独立来模拟，标准误很可能偏小；请与按单元聚类标准误的 Tobit 结果对照。` });
   notes.push({ level: 'info', code: 'dependent', en: 'Efficiency scores depend on each other, because they share a frontier; the standard errors are therefore approximate (Simar and Wilson, 2007).', zh: '效率得分共用一个前沿面，彼此不独立，因此标准误只是近似值（Simar 和 Wilson，2007）。' });
   if (p.options.second === 'ols') {
-    const r = ols(y, X, names);
+    const r = ols(y, X, names, by);
     if (!r) throw new UserError('The environmental variables are redundant (one follows from the others), or there are too few rows.', '环境变量之间存在完全共线，或行数太少。');
-    return { method: 'ols', ols: r, n: use.length, notes };
+    return { method: 'ols', ols: r, n: use.length, ...(by ? { clusters: ids.length } : {}), notes };
   }
   if (p.options.second === 'truncated') {
     if (p.options.super) throw new UserError('The truncated regression needs ordinary scores: switch super-efficiency off.', '截断回归需要普通效率得分：请关闭超效率。');
@@ -330,10 +349,10 @@ export function explain(p: Project, pre = prepare(p), e = efficiency({ ...p, opt
     if (!q) throw new UserError('There are too few inefficient units for a truncated regression, or the variables are redundant.', '无效单元太少，无法做截断回归；或变量之间完全共线。');
     return { method: 'truncated', truncated: q, n: use.length, notes: notes.filter((k) => k.code !== 'dependent') };
   }
-  const r = tobit(y, X, names, cap ? { high: 1 } : {});
+  const r = tobit(y, X, names, cap ? { high: 1 } : {}, by);
   if (!r) throw new UserError('The environmental variables are redundant (one follows from the others), or there are too few rows.', '环境变量之间存在完全共线，或行数太少。');
   if (!r.converged) notes.push({ level: 'warn', code: 'nonconverged', en: 'The estimation did not settle completely; check the variables for extreme values.', zh: '估计没有完全收敛，请检查变量是否有极端值。' });
-  return { method: 'tobit', tobit: r, n: use.length, notes };
+  return { method: 'tobit', tobit: r, n: use.length, ...(by ? { clusters: ids.length } : {}), notes };
 }
 
 export interface ThreeStage {
@@ -376,14 +395,14 @@ export function threeStage(p: Project, pre = prepare(p)): ThreeStage {
       g.forEach((r, k) => (adjusted.get(r.row)![i] = r.q.x[i] + (mf - fit.fitted[k]) + (mv - v[k])));
     });
   }
+  const moved = Math.max(...rows.flatMap((r) => r.q.x.map((v, i) => (v ? Math.abs(adjusted.get(r.row)![i] / v - 1) : 0))));
   const none = sfa.filter((s) => !s.fit);
   if (none.length) notes.push({ level: 'info', code: 'noslack', en: `No slack to explain for ${list(none.map((s) => [s.input, s.period].filter(Boolean).join(' ')))}.`, zh: `${list(none.map((s) => [s.input, s.period].filter(Boolean).join(' ')))} 没有松弛需要解释。` });
   const edge = sfa.filter((s) => s.fit && s.fit.gamma > 0.9999);
-  if (edge.length) notes.push({ level: 'warn', code: 'edge', en: `No random noise could be separated from inefficiency (γ = 1) for ${list(edge.map((s) => [s.input, s.period].filter(Boolean).join(' ')))}. This is common when many units have no slack; the adjustment is then small and standard errors do not exist.`, zh: `${list(edge.map((s) => [s.input, s.period].filter(Boolean).join(' ')))} 无法把随机噪声与管理无效率分开（γ = 1）。很多单元没有松弛时常会这样；此时调整量很小，也没有标准误。` });
+  if (edge.length) notes.push({ level: 'warn', code: 'edge', en: `No random noise could be separated from inefficiency (γ = 1) for ${list(edge.map((s) => [s.input, s.period].filter(Boolean).join(' ')))}. This is common when many units have no slack. The adjustment (here up to ${(100 * moved).toFixed(1)}% of an input) then comes without standard errors: report it with caution.`, zh: `${list(edge.map((s) => [s.input, s.period].filter(Boolean).join(' ')))} 无法把随机噪声与管理无效率分开（γ = 1）。很多单元没有松弛时常会这样。此时的调整（这里最多为投入的 ${(100 * moved).toFixed(1)}%）没有标准误可以检验，报告时请谨慎。` });
   const weak = sfa.filter((s) => s.fit && s.fit.lrP > 0.05);
   if (weak.length) notes.push({ level: 'warn', code: 'nosfa', en: `The one-sided test finds no inefficiency term for ${list(weak.map((s) => [s.input, s.period].filter(Boolean).join(' ')))}: there an ordinary regression would do, and the adjustment rests on weak ground.`, zh: `${list(weak.map((s) => [s.input, s.period].filter(Boolean).join(' ')))} 的单边检验没有发现管理无效率项：这里用普通回归即可，调整的依据较弱。` });
   const pre3 = { ...pre1, rows: rows.map((r) => ({ ...r, q: { ...r.q, x: adjusted.get(r.row)! } })) };
   const after = efficiency(q, pre3);
-  const moved = Math.max(...rows.flatMap((r) => r.q.x.map((v, i) => (v ? Math.abs(adjusted.get(r.row)![i] / v - 1) : 0))));
   return { sfa, before: before.results, after: after.results, adjusted, moved, notes: [...pre.notes.filter((n) => n.code !== 'zeros'), ...notes] };
 }

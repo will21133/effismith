@@ -47,8 +47,10 @@ export function IndexTrend({ m, period }: { m: Productivity; period: string }) {
   return <LinePlot w={520} h={320} series={series} legend="" x={{ label: period, domain: [-0.3, m.periods.length - 0.7], marks: marks(m.periods) }} y={{ label: L(`Cumulative, ${m.periods[0]} = 1`, `累计指数，${m.periods[0]} = 1`), domain: [d[0], d[1] + (d[1] - d[0]) * 0.32] }} />;
 }
 export function IndexBars({ m }: { m: Productivity }) {
-  const l = m.byUnit.filter((x) => x.m !== null).sort((a, b) => b.m! - a.m!);
-  return <Bars label={L('Mean index', '平均指数')} base={1} max={0} bars={l.map((x) => ({ name: x.unit, v: x.m!, text: num(x.m), color: x.m! >= 1 ? EFF : '#d9a27c' }))} />;
+  const pairs = m.byPeriod.length;
+  // Units with values for some periods only come last and pale: their mean covers other years
+  const l = m.byUnit.filter((x) => x.m !== null).sort((a, b) => Number(b.n === pairs) - Number(a.n === pairs) || b.m! - a.m!);
+  return <Bars label={L('Mean index', '平均指数')} base={1} max={0} bars={l.map((x) => ({ name: x.unit, v: x.m!, text: `${num(x.m)}${x.n < pairs ? ` (${x.n}/${pairs})` : ''}`, color: x.n < pairs ? '#c9cdd2' : x.m! >= 1 ? EFF : '#d9a27c' }))} />;
 }
 
 /** One input against one output with the best-practice frontier for these two alone. */

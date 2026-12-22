@@ -17,7 +17,7 @@ export class UserError extends Error {
 const name = z.string().min(1).max(200);
 export const columnSchema = z.object({ name, values: z.array(z.union([z.number(), z.string().max(500), z.null()])).max(20000) });
 export type Column = z.infer<typeof columnSchema>;
-export const dataSchema = z.object({ source: z.string().max(300).default(''), columns: z.array(columnSchema).max(200), /** Single values corrected by hand; the columns hold the new value */ edits: z.array(z.object({ row: z.number().int().min(0), column: name, from: z.union([z.number(), z.string(), z.null()]), to: z.union([z.number(), z.string(), z.null()]) })).max(5000).optional() });
+export const dataSchema = z.object({ source: z.string().max(300).default(''), columns: z.array(columnSchema).max(200), /** Single values corrected by hand; the columns hold the new value */ edits: z.array(z.object({ row: z.number().int().min(0), column: name, from: z.union([z.number(), z.string(), z.null()]), to: z.union([z.number(), z.string(), z.null()]), /** Reason, for the report */ why: z.string().max(500).optional() })).max(5000).optional() });
 export type Data = z.infer<typeof dataSchema>;
 
 export const rolesSchema = z.object({
@@ -39,6 +39,8 @@ export const optionsSchema = z.object({
   orientation: z.enum(['in', 'out', 'non']).default('in'),
   rts: z.enum(['crs', 'vrs', 'nirs', 'ndrs']).default('vrs'),
   super: z.boolean().default(false),
+  /** Directional distance function: must outputs be given up to cut undesirable outputs (weak), or can those simply be lower (free)? */
+  disposal: z.enum(['weak', 'free']).default('weak'),
   /** With several periods: a frontier for each, or one for all */
   frontier: z.enum(['period', 'pooled']).default('period'),
   /** Malmquist index against neighbouring periods or one global frontier */
@@ -47,6 +49,8 @@ export const optionsSchema = z.object({
   seed: z.number().int().min(1).max(2147483646).default(20260101),
   /** Second stage: Tobit, least squares, or truncated regression with bootstrap (Simar and Wilson 2007) */
   second: z.enum(['tobit', 'ols', 'truncated']).default('tobit'),
+  /** Panel data: standard errors of the second stage clustered by unit */
+  cluster: z.boolean().default(true),
 });
 export type Options = z.infer<typeof optionsSchema>;
 
@@ -144,12 +148,12 @@ export function applyChange(p: Project, c: Change): { project: Project; inverse:
 }
 
 /** Correct one value; what it was is kept for the report and the R script. */
-export function editValue(d: Data, row: number, column: string, to: number | string | null): Data {
+export function editValue(d: Data, row: number, column: string, to: number | string | null, why?: string): Data {
   const c = d.columns.find((x) => x.name === column);
   if (!c || row >= c.values.length || c.values[row] === to) return d;
   const old = d.edits?.find((e) => e.row === row && e.column === column);
   const from = old ? old.from : c.values[row];
   const rest = (d.edits ?? []).filter((e) => e !== old);
-  const edits = from === to ? rest : [...rest, { row, column, from, to }];
+  const edits = from === to ? rest : [...rest, { row, column, from, to, ...(why ?? old?.why ? { why: why ?? old?.why } : {}) }];
   return { ...d, columns: d.columns.map((x) => (x === c ? { ...x, values: x.values.map((v, i) => (i === row ? to : v)) } : x)), edits: edits.length ? edits : undefined };
 }

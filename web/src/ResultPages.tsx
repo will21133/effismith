@@ -40,6 +40,12 @@ export function ModelBar({ ctx, three, time }: { ctx: Ctx; three?: boolean; time
           <Select<Options['orientation']> value={o.orientation} options={o.measure === 'ddf' ? [{ value: 'out', label: p.roles.bads.length ? L('Outputs up, undesirable down', '增产出、减非期望产出') : L('Raise outputs', '产出导向') }, { value: 'non', label: L('Inputs down as well', '同时减少投入') }] : [{ value: 'in', label: L('Reduce inputs', '投入导向') }, { value: 'out', label: L('Raise outputs', '产出导向') }, ...(o.measure === 'sbm' ? [{ value: 'non' as const, label: L('Both', '非导向') }] : [])]} onChange={(orientation) => set({ orientation })} />
         </label>
       )}
+      {!three && o.measure === 'ddf' && p.roles.bads.length > 0 && (
+        <label className="inline-field" title={L('Weak: a unit can cut undesirable outputs only by giving up output; usual in the literature, but units with the most of them can then look efficient. Free: they can simply be lower.', '弱可处置：减少非期望产出必须牺牲产出，文献中常用，但排放最多的单元也可能显得有效。强可处置：非期望产出可以自由减少。')}>
+          {L('Undesirable outputs', '非期望产出')}
+          <Select<Options['disposal']> value={o.disposal} options={[{ value: 'weak', label: L('cutting them costs output (weak)', '减少要付出代价（弱可处置）') }, { value: 'free', label: L('can simply be lower (free)', '可以自由减少（强可处置）') }]} onChange={(disposal) => set({ disposal })} />
+        </label>
+      )}
       {!time && <label className="inline-field" title={L('Variable: units are compared with others of similar size. Constant: size is no excuse.', '可变：只与规模相近的单元比较。不变：不考虑规模差异。')}>
         {L('Returns to scale', '规模报酬')}
         <Select<Options['rts']> value={o.rts} options={[{ value: 'vrs', label: L('Variable (BCC)', '可变（BCC）') }, { value: 'crs', label: L('Constant (CCR)', '不变（CCR）') }, { value: 'nirs', label: L('Non-increasing', '非递增') }, { value: 'ndrs', label: L('Non-decreasing', '非递减') }]} onChange={(rts) => set({ rts })} />
@@ -346,7 +352,9 @@ function UnitCard({ ctx, r }: { ctx: Ctx; r: UnitResult }) {
       </div>
       <p>
         {r.eff === null
-          ? L('This unit has no score in this model.', '这个单元在当前模型下没有得分。')
+          ? r.top
+            ? L('This unit is efficient, but no combination of the others can match it, so it has no super-efficiency score and cannot be ranked.', '这个单元有效，但其他单元的任何组合都达不到它的水平，因此没有超效率值，无法排名。')
+            : L('This unit has no score in this model.', '这个单元在当前模型下没有得分。')
           : eff
             ? L(`No other unit does better on all counts${r.used ? `; it is a reference for ${r.used} other${r.used > 1 ? 's' : ''}` : ''}. That does not mean nothing can be improved.`, `没有其他单元在所有方面都做得更好${r.used ? `；它是 ${r.used} 个单元的参考对象` : ''}。这不代表没有改进余地。`)
             : L(`Units doing comparable work ${p.options.orientation === 'out' ? 'get more out of no more input' : p.options.orientation === 'in' ? 'get the same results with less' : 'use less and achieve more'}${big && Math.abs(big.d) > 0.0005 ? `; the largest gap is in ${big.c} (${big.d > 0 ? '+' : '−'}${Math.abs(big.d * 100).toFixed(1)}%)` : ''}.`, `情况相近的单元${p.options.orientation === 'out' ? '用不多于它的投入得到了更多产出' : p.options.orientation === 'in' ? '用更少的投入得到了同样的产出' : '投入更少、产出更多'}${big && Math.abs(big.d) > 0.0005 ? `；差距最大的是${big.c}（${big.d > 0 ? '+' : '−'}${Math.abs(big.d * 100).toFixed(1)}%）` : ''}。`)}{' '}
@@ -463,6 +471,7 @@ export function EnvPage({ ctx }: { ctx: Ctx }) {
               {L('Regression', '回归方法')}
               <Select<Options['second']> value={p.options.second} options={[{ value: 'tobit', label: L('Tobit (scores pile up at 1)', 'Tobit（得分在 1 处截尾）') }, { value: 'truncated', label: L('Truncated, with bootstrap (Simar–Wilson)', '截断回归 + 自助法（Simar–Wilson）') }, { value: 'ols', label: L('Ordinary least squares', '普通最小二乘') }]} onChange={(second) => apply({ options: { second } }, L('Regression', '回归方法'))} />
             </label>
+            {!!p.roles.period && !!p.roles.unit && p.options.second !== 'truncated' && <span title={L('The same unit in several years is not new evidence every time. Without this, standard errors are usually too small.', '同一单元的多年数据并不是每年都提供全新的证据。不聚类时标准误通常偏小。')}><Check checked={p.options.cluster} onChange={(cluster) => apply({ options: { cluster } }, L('Standard errors', '标准误'))} label={L('Standard errors clustered by unit', '标准误按单元聚类')} /></span>}
           </div>
           <p className="muted small" style={{ maxWidth: 860 }}>{p.options.second === 'truncated' ? L('Uses only the scores below 1, with standard errors from 1,000 simulated samples. Reviewers in economics often ask for this one.', '只使用小于 1 的得分，标准误来自 1000 次模拟。经济学审稿人常要求用这种方法。') : p.options.second === 'tobit' ? L('Treats the many scores of exactly 1 as cut off at 1. The most common choice in applied papers.', '把恰好等于 1 的得分当作在 1 处截尾。应用类论文中最常用。') : L('Simple, but ignores that scores cannot exceed 1. Good as a check of the other two.', '简单，但忽略了得分不会超过 1。适合用来核对另外两种方法。')}</p>
           <State r={a} />

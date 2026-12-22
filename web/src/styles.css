@@ -1787,3 +1787,6 @@ tr:hover .icon-btn.hover,
   .steps .step .small { display: none; }
   .model-help div { grid-template-columns: 1fr; gap: 2px; }
 }
+.edits { list-style: none; margin: 6px 0 10px; padding: 0; display: grid; gap: 5px; font-size: 12.5px; }
+.edits li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.edits .input { width: 300px; }

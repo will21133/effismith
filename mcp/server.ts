@@ -59,20 +59,23 @@ Scores are relative: 1 means no other unit in this data does better, not that no
     measure: z.enum(['radial', 'sbm', 'ddf']).optional().describe('radial: proportional (CCR/BCC). sbm: slacks-based measure; handles undesirable outputs. ddf: directional distance function: outputs up and undesirable outputs down by the same share; its index over time is the Malmquist–Luenberger index'),
     orientation: z.enum(['in', 'out', 'non']).optional().describe('in: reduce inputs; out: raise outputs (with ddf also undesirable outputs down); non: both, only with sbm and ddf'),
     returns_to_scale: z.enum(['crs', 'vrs', 'nirs', 'ndrs']).optional().describe('crs: constant (CCR); vrs: variable (BCC); nirs / ndrs: non-increasing / non-decreasing'),
+    undesirable_disposal: z.enum(['weak', 'free']).optional().describe('ddf only. weak (default, usual in the literature): cutting undesirable outputs costs output; units with the most emissions can then look efficient (the findings name them). free: undesirable outputs can simply be lower'),
     super_efficiency: z.boolean().optional().describe('Rank the efficient units by scores above 1'),
     frontier: z.enum(['period', 'pooled']).optional().describe('Panel data: one frontier for each period (default), or one for all'),
-    bootstrap: z.number().int().min(0).max(5000).optional().describe('Replications for bias-corrected scores and intervals (radial only), e.g. 1000; 0 = none'),
+    bootstrap: z.number().int().max(5000).refine((v) => v === 0 || v >= 100, 'Use 0 (none) or at least 100 replications; 1000 or more for a paper').optional().describe('Replications for bias-corrected scores and intervals (radial only): 100 to 5000, e.g. 1000; 0 = none'),
   };
-  type Opt = { measure?: Options['measure']; orientation?: Options['orientation']; returns_to_scale?: Options['rts']; super_efficiency?: boolean; frontier?: Options['frontier']; bootstrap?: number };
-  const optionNames: Record<string, string> = { rts: 'returns_to_scale', super: 'super_efficiency', second: 'method' };
+  type Opt = { measure?: Options['measure']; orientation?: Options['orientation']; returns_to_scale?: Options['rts']; undesirable_disposal?: Options['disposal']; super_efficiency?: boolean; frontier?: Options['frontier']; bootstrap?: number };
+  const optionNames: Record<string, string> = { rts: 'returns_to_scale', super: 'super_efficiency', second: 'method', disposal: 'undesirable_disposal', cluster: 'cluster_by_unit' };
   /** The project with the options of a call. `keep` saves them, so that the app shows the same analysis; call it once the work is done. */
   const withOptions = (ref: string, a: Opt, more: Partial<Options> = {}): { id: string; p: Project; keep: () => { options_changed?: string[] } } => {
     const { id, p } = open(ref);
-    const o: Partial<Options> = { ...(a.measure ? { measure: a.measure } : {}), ...(a.orientation ? { orientation: a.orientation } : {}), ...(a.returns_to_scale ? { rts: a.returns_to_scale } : {}), ...(a.super_efficiency !== undefined ? { super: a.super_efficiency } : {}), ...(a.frontier ? { frontier: a.frontier } : {}), ...(a.bootstrap !== undefined ? { bootstrap: a.bootstrap } : {}), ...more };
+    const o: Partial<Options> = { ...(a.measure ? { measure: a.measure } : {}), ...(a.orientation ? { orientation: a.orientation } : {}), ...(a.returns_to_scale ? { rts: a.returns_to_scale } : {}), ...(a.undesirable_disposal ? { disposal: a.undesirable_disposal } : {}), ...(a.super_efficiency !== undefined ? { super: a.super_efficiency } : {}), ...(a.frontier ? { frontier: a.frontier } : {}), ...(a.bootstrap !== undefined ? { bootstrap: a.bootstrap } : {}), ...more };
     if ((o.orientation ?? (a.measure ? undefined : p.options.orientation)) === 'non' && (o.measure ?? p.options.measure) === 'radial') throw new UserError('A radial model needs a direction: orientation in or out. Use measure sbm or ddf for a non-oriented model.');
     if (a.orientation === 'in' && (o.measure ?? p.options.measure) === 'ddf') throw new UserError('The directional distance function raises outputs: orientation out (inputs stay) or non (inputs fall as well).');
     if (a.measure === 'sbm' && !a.orientation && p.options.measure === 'radial') o.orientation = 'non';
     if (a.measure === 'ddf' && !a.orientation && p.options.measure !== 'ddf') o.orientation = 'out';
+    if (o.bootstrap && (o.measure ?? p.options.measure) !== 'radial') throw new UserError('The bootstrap is available for the radial model only. Use measure radial, or leave bootstrap out. Nothing was changed.');
+    if (a.undesirable_disposal && (o.measure ?? p.options.measure) !== 'ddf') throw new UserError('undesirable_disposal belongs to measure ddf. Nothing was changed.');
     if (!Object.keys(o).length) return { id, p, keep: () => ({}) };
     const next = applyChange(p, { options: o }).project;
     const changed = (Object.keys(next.options) as (keyof Options)[]).filter((k) => next.options[k] !== p.options[k]).map((k) => `${optionNames[k] ?? k}: ${p.options[k]} → ${next.options[k]}`);
@@ -208,9 +211,9 @@ Scores are relative: 1 means no other unit in this data does better, not that no
     'correct_values',
     {
       description: 'Correct single values, e.g. a slipped decimal point or a value in the wrong unit, when the right value is known from the source or confirmed by the user. Never guess. What was changed is kept and appears in the report and the R script; the file of the user is not touched.',
-      inputSchema: args({ project, corrections: z.array(z.strictObject({ row: z.number().int().min(1).describe('Row of the data, from 1, header not counted'), column: z.string(), value: z.union([z.number(), z.string(), z.null()]).describe('Right value; null: missing') })).min(1).max(500) }),
+      inputSchema: args({ project, corrections: z.array(z.strictObject({ row: z.number().int().min(1).describe('Row of the data, from 1, header not counted'), column: z.string(), value: z.union([z.number(), z.string(), z.null()]).describe('Right value; null: missing'), reason: z.string().trim().min(3).max(500).optional().describe('Why this value is right, and how that is known; appears in the report') })).min(1).max(500) }),
     },
-    wrap(({ project: ref, corrections }: { project: string; corrections: { row: number; column: string; value: number | string | null }[] }) => {
+    wrap(({ project: ref, corrections }: { project: string; corrections: { row: number; column: string; value: number | string | null; reason?: string }[] }) => {
       const { id, p } = open(ref);
       if (!p.data) throw new UserError('Import data first.');
       const n = p.data.columns[0].values.length;
@@ -221,15 +224,15 @@ Scores are relative: 1 means no other unit in this data does better, not that no
         const v = d.columns.find((x) => x.name === column)!.values;
         if (typeof c.value === 'string' && v.some((x) => typeof x === 'number')) throw new UserError(`${column} holds numbers, so “${c.value}” does not fit. Nothing was changed.`);
         const before = v[c.row - 1];
-        d = editValue(d, c.row - 1, column, c.value);
-        return { row: c.row, name: rowName(p, c.row - 1), column, before, now: c.value };
+        d = editValue(d, c.row - 1, column, c.value, c.reason);
+        return { row: c.row, name: rowName(p, c.row - 1), column, before, now: c.value, ...(c.reason ? { reason: c.reason } : {}) };
       });
       store.change(id, { data: d });
-      return { corrected: done, corrections_in_all: d.edits?.length ?? 0, next: 'check_data' };
+      return { corrected: done, corrections_in_all: d.edits?.length ?? 0, ...(d.edits?.some((x) => !x.why) ? { reason_missing: d.edits.filter((x) => !x.why).map((x) => `row ${x.row + 1}, ${x.column}`).slice(0, 20), note: 'the report asks the author for these reasons' } : {}), next: 'check_data' };
     }),
   );
 
-  const scoreRow = (r: UnitResult, many: boolean) => ({ unit: r.unit, ...(many ? { period: r.period } : {}), score: r4(r.eff), rank: r.rank, technical: r4(r.crs), pure_technical: r4(r.vrs), scale: r4(r.scale), returns_to_scale: r.rts, ...(r.boot ? { bias_corrected: r4(r.boot.corrected), ci_95: [r4(r.boot.lo), r4(r.boot.hi)] } : {}) });
+  const scoreRow = (r: UnitResult, many: boolean) => ({ unit: r.unit, ...(many ? { period: r.period } : {}), score: r4(r.eff), ...(r.top ? { efficient: true, why_no_score: 'no super-efficiency score exists; cannot be ranked' } : {}), rank: r.rank, technical: r4(r.crs), pure_technical: r4(r.vrs), scale: r4(r.scale), returns_to_scale: r.rts, ...(r.boot ? { bias_corrected: r4(r.boot.corrected), ci_95: [r4(r.boot.lo), r4(r.boot.hi)] } : {}) });
   server.registerTool(
     'measure_efficiency',
     {
@@ -243,7 +246,7 @@ Scores are relative: 1 means no other unit in this data does better, not that no
       const many = e.summary.length > 1;
       const all = a.period?.trim().toLowerCase() === 'all';
       const period = !many ? undefined : all ? undefined : a.period ?? e.summary[e.summary.length - 1].period;
-      const l = ofPeriod([...e.results], many ? period : all ? undefined : a.period).sort((x, y) => (y.eff ?? -1) - (x.eff ?? -1));
+      const l = ofPeriod([...e.results], many ? period : all ? undefined : a.period).sort((x, y) => (y.eff ?? (y.top ? 1e9 : -1)) - (x.eff ?? (x.top ? 1e9 : -1)));
       const lim = a.limit ?? 100;
       const show = l.length > lim ? [...l.slice(0, Math.ceil(lim / 2)), ...l.slice(-Math.floor(lim / 2))] : l;
       return {
@@ -333,34 +336,37 @@ Scores are relative: 1 means no other unit in this data does better, not that no
       const o = (x: { m: number | null; ec: number | null; tc: number | null; pec: number | null; sec: number | null }) => ({ tfp: r4(x.m), efficiency_change: r4(x.ec), technical_change: r4(x.tc), pure_efficiency_change: r4(x.pec), scale_change: r4(x.sec) });
       const sbm = p.options.measure === 'sbm';
       const ddf = p.options.measure === 'ddf';
-      const head = { index: `${sbm || p.options.index === 'global' ? 'global (one frontier over all periods)' : `adjacent periods ${ddf ? '(Chung, Färe and Grosskopf 1997)' : '(Färe et al. 1994)'}`}, ${ddf ? `directional distance function (${indexName(p)})` : sbm ? 'SBM' : 'radial'}, ${{ in: 'input-oriented', out: 'output-oriented', non: 'non-oriented' }[p.options.orientation]}`, ...keep() };
+      const head = () => ({ index: `${sbm || p.options.index === 'global' ? 'global (one frontier over all periods)' : `adjacent periods ${ddf ? '(Chung, Färe and Grosskopf 1997)' : '(Färe et al. 1994)'}`}, ${ddf ? `directional distance function (${indexName(p)})` : sbm ? 'SBM' : 'radial'}, ${{ in: 'input-oriented', out: 'output-oriented', non: 'non-oriented' }[p.options.orientation]}`, ...keep() });
       if (a.unit !== undefined) {
         const i = m.units.findIndex((u) => u.toLowerCase() === a.unit!.trim().toLowerCase());
-        if (i < 0) throw new UserError(m.gone.some((u) => u.toLowerCase() === a.unit!.trim().toLowerCase()) ? `${a.unit} is not observed in every period, so it is not part of the index.` : `No unit “${a.unit}”. Units: ${m.units.slice(0, 40).join(', ')}.`);
+        if (i < 0) throw new UserError(m.gone.some((u) => u.toLowerCase() === a.unit!.trim().toLowerCase()) ? `${a.unit} is not observed in every period, so it is not part of the index. Nothing was changed.` : `No unit “${a.unit}”. Units: ${m.units.slice(0, 40).join(', ')}. Nothing was changed.`);
         const l = m.changes.filter((c) => c.unit === i);
-        return { ...head, unit: m.units[i], by_period: l.map((c) => ({ from: m.periods[c.t], to: m.periods[c.t + 1], ...o(c) })), mean: o(m.byUnit[i]), cumulative_tfp: r4(chain(l.map((c) => c.m))) };
+        return { ...head(), unit: m.units[i], by_period: l.map((c) => ({ from: m.periods[c.t], to: m.periods[c.t + 1], ...o(c) })), mean: o(m.byUnit[i]), cumulative_tfp: r4(chain(l.map((c) => c.m))) };
       }
       const cum = (k: 'm' | 'ec' | 'tc') => r4(chain(m.byPeriod.map((x) => x[k])));
-      const units = m.byUnit.map((x, i) => ({ unit: x.unit, ...o(x), cumulative_tfp: r4(chain(m.changes.filter((c) => c.unit === i).map((c) => c.m))) })).sort((x, y) => (y.tfp ?? 0) - (x.tfp ?? 0));
-      return { ...head, units: m.units.length, ...(m.gone.length ? { left_out_for_missing_periods: m.gone } : {}), by_period: m.byPeriod.map((x) => ({ from: x.from, to: x.to, ...o(x) })), mean_per_period: o(m.total), cumulative: { from: m.periods[0], to: m.periods[m.periods.length - 1], tfp: cum('m'), efficiency_change: cum('ec'), technical_change: cum('tc') }, ...(units.length > 100 ? { shown: `100 of ${units.length} units, highest first; one unit with unit, all with export` } : {}), by_unit: units.slice(0, 100), ...(m.notes.length ? { findings: notesOf(m.notes) } : {}) };
+      const lost = m.changes.some((c) => c.m === null);
+      const units = m.byUnit.map((x, i) => ({ unit: x.unit, ...(lost ? { pairs_with_a_value: `${x.n} of ${m.byPeriod.length}` } : {}), ...o(x), cumulative_tfp: r4(chain(m.changes.filter((c) => c.unit === i).map((c) => c.m))) })).sort((x, y) => (y.tfp ?? 0) - (x.tfp ?? 0));
+      // Units with all their values first: the others are averages over other years
+      if (lost) units.sort((x, y) => Number(String((y as any).pairs_with_a_value).startsWith(`${m.byPeriod.length} `)) - Number(String((x as any).pairs_with_a_value).startsWith(`${m.byPeriod.length} `)));
+      return { ...head(), units: m.units.length, ...(m.gone.length ? { left_out_for_missing_periods: m.gone } : {}), by_period: m.byPeriod.map((x) => ({ from: x.from, to: x.to, ...o(x) })), mean_per_period: o(m.total), cumulative: lost ? 'not given: the averages of the periods come from different sets of units. Use index global.' : { from: m.periods[0], to: m.periods[m.periods.length - 1], tfp: cum('m'), efficiency_change: cum('ec'), technical_change: cum('tc') }, ...(units.length > 100 ? { shown: `100 of ${units.length} units, highest first; one unit with unit, all with export` } : {}), by_unit: units.slice(0, 100), ...(m.notes.length ? { findings: notesOf(m.notes) } : {}) };
     }),
   );
 
   const coefs = (c: Coefficient[]) => c.map((x) => ({ variable: x.name, coefficient: r4(x.est), se: r4(x.se), z: r4(x.z), p: rp(x.p) }));
   server.registerTool(
     'explain_efficiency',
-    { description: 'Regression of the scores on the environmental variables. tobit: scores pile up at 1 (common in the literature). truncated: only scores below 1, with bootstrap standard errors, as Simar and Wilson (2007) recommend. ols: least squares. The choice is saved for the report.', inputSchema: args({ project, method: z.enum(['tobit', 'truncated', 'ols']).optional() }) },
-    wrap(({ project: ref, method }: { project: string; method?: Options['second'] }) => {
-      const { p, keep } = withOptions(ref, {}, method ? { second: method } : {});
+    { description: 'Regression of the scores on the environmental variables. tobit: scores pile up at 1 (common in the literature). truncated: only scores below 1, with bootstrap standard errors, as Simar and Wilson (2007) recommend. ols: least squares. The choice is saved for the report.', inputSchema: args({ project, method: z.enum(['tobit', 'truncated', 'ols']).optional(), cluster_by_unit: z.boolean().optional().describe('Panel data: standard errors that allow for repeated years of the same unit (default true; tobit and ols)') }) },
+    wrap(({ project: ref, method, cluster_by_unit }: { project: string; method?: Options['second']; cluster_by_unit?: boolean }) => {
+      const { p, keep } = withOptions(ref, {}, { ...(method ? { second: method } : {}), ...(cluster_by_unit !== undefined ? { cluster: cluster_by_unit } : {}) });
       const x = explain(p);
       const q = x.truncated;
-      return { method: x.method, ...keep(), dependent: `score of the ${modelName(p, 'en')}`, n: x.n, coefficients: q ? q.coef.map((c) => ({ variable: c.name, coefficient: r4(c.est), se: r4(c.se), ci_95: [r4(c.lo), r4(c.hi)], p: rp(c.p) })) : coefs(coefOf(x)), ...(x.tobit ? { censored_at_1: x.tobit.censored.high, sigma: r4(x.tobit.sigma), log_likelihood: r4(x.tobit.logLik), lr_test_p: rp(x.tobit.lrP) } : q ? { inefficient_units_used: q.used, efficient_units_not_used: q.left, sigma: r4(q.sigma), bootstrap_samples: q.times } : { r2: r4(x.ols!.r2) }), findings: notesOf(x.notes) };
+      return { method: x.method, ...keep(), dependent: `score of the ${modelName(p, 'en')}`, n: x.n, ...(x.clusters && !q ? { standard_errors: `clustered by unit (${x.clusters} units)` } : {}), coefficients: q ? q.coef.map((c) => ({ variable: c.name, coefficient: r4(c.est), se: r4(c.se), ci_95: [r4(c.lo), r4(c.hi)], p: rp(c.p) })) : coefs(coefOf(x)), ...(x.tobit ? { censored_at_1: x.tobit.censored.high, sigma: r4(x.tobit.sigma), log_likelihood: r4(x.tobit.logLik), lr_test_p: rp(x.tobit.lrP) } : q ? { inefficient_units_used: q.used, efficient_units_not_used: q.left, sigma: r4(q.sigma), bootstrap_samples: q.times } : { r2: r4(x.ols!.r2) }), findings: notesOf(x.notes) };
     }),
   );
 
   server.registerTool(
     'three_stage',
-    { description: 'Three-stage DEA (Fried et al. 2002): input slacks are regressed on the environmental variables with a stochastic frontier, inputs are adjusted to equal circumstances and luck, and efficiency is measured again. Uses the input-oriented radial model.', inputSchema: args({ project, period: z.string().optional().describe('Panel data: the period whose scores are listed, or "all"; default the last'), limit: z.number().int().min(4).max(2000).optional().describe('Scores to return, default 100') }), annotations: { readOnlyHint: true } },
+    { description: 'Three-stage DEA (Fried et al. 2002): input slacks are regressed on the environmental variables with a stochastic frontier, inputs are adjusted to equal circumstances and luck, and efficiency is measured again. Always uses the input-oriented radial model, whatever model is saved, so its scores differ from measure_efficiency with another model.', inputSchema: args({ project, period: z.string().optional().describe('Panel data: the period whose scores are listed, or "all"; default the last'), limit: z.number().int().min(4).max(2000).optional().describe('Scores to return, default 100') }), annotations: { readOnlyHint: true } },
     wrap((a: { project: string; period?: string; limit?: number }) => {
       const { p } = open(a.project);
       const s = threeStage(p);
@@ -374,7 +380,8 @@ Scores are relative: 1 means no other unit in this data does better, not that no
       const avg = (r: UnitResult[]) => ({ technical: mean(r.map((x) => x.crs)), pure: mean(r.map((x) => x.vrs)), scale: mean(r.map((x) => x.scale)) });
       const real = s.sfa.some((x) => x.fit && x.fit.gamma <= 0.9999);
       return {
-        conclusion: s.moved < 0.001 ? 'The method changed nothing: circumstances and luck could not be separated from inefficiency. This is NOT evidence that circumstances do not matter; use explain_efficiency.' : `Inputs were adjusted by up to ${(100 * s.moved).toFixed(1)}%.`,
+        conclusion: s.moved < 0.001 ? 'The method changed nothing: circumstances and luck could not be separated from inefficiency. This is NOT evidence that circumstances do not matter; use explain_efficiency.' : `Inputs were adjusted by up to ${(100 * s.moved).toFixed(1)}%.${s.sfa.every((x) => !x.fit || x.fit.gamma > 0.9999) ? ' All second-stage regressions lie on the boundary (gamma = 1): the adjustment cannot be tested. Do not build a conclusion on it; use explain_efficiency.' : ''}`,
+        model: 'input-oriented radial model' + (p.roles.bads.length ? ', undesirable outputs as inputs' : ''),
         averages: periods.map((t) => ({ ...(periods.length > 1 ? { period: t } : {}), before: avg(s.before.filter((r) => r.period === t)), after: avg(s.after.filter((r) => r.period === t)) })),
         slack_regressions: s.sfa.map((x) => ({ input: x.input, ...(x.period ? { period: x.period } : {}), ...(x.fit ? { ...(x.fit.gamma > 0.9999 ? { coefficients: 'not interpretable: the estimate lies on the boundary (gamma = 1), without standard errors' } : { coefficients: coefs(x.fit.coef) }), sigma2: r4(x.fit.sigma2), gamma: r4(x.fit.gamma), one_sided_lr: r4(x.fit.lr), p: rp(x.fit.lrP) } : { note: 'no slack' }) })),
         ...(real ? { reading_of_coefficients: 'positive: more waste of the input when the variable is larger' } : {}),
