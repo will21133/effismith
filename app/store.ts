@@ -210,7 +210,7 @@ export class Store {
   }
 
   create(p: Project = emptyProject()): string {
-    const id = `d${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`;
+    const id = `e${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`;
     this.write(id, p);
     return id;
   }

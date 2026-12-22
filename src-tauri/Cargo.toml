@@ -1,7 +1,7 @@
 [package]
 name = "effismith"
 version = "0.1.0"
-description = "Effismith — open-source design of experiments (DOE)"
+description = "Effismith — open-source data envelopment analysis (DEA)"
 license = "GPL-3.0-or-later"
 edition = "2021"
 

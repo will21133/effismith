@@ -109,7 +109,7 @@ export function DataPage({ ctx }: { ctx: Ctx }) {
                   ) : (
                     [s.min, s.mean, s.max].map((v, i) => (
                       <td key={i} className="num">
-                        {sig(v, 5).replace(/\.0+$/, '')}
+                        {/\./.test(sig(v, 5)) ? sig(v, 5).replace(/0+$/, '').replace(/\.$/, '') : sig(v, 5)}
                       </td>
                     ))
                   )}

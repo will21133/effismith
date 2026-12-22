@@ -19,8 +19,8 @@
       "nsis"
     ],
     "category": "Education",
-    "shortDescription": "Design of experiments and response surfaces",
-    "longDescription": "Effismith is a free desktop app for designed experiments. Choose factors and settings, get a randomised run sheet (full and fractional factorial, Plackett-Burman, orthogonal arrays, Box-Behnken, central composite, D-optimal), enter the results, and get the analysis of variance, response surfaces and the best settings for one or several responses. Exports to Word, Excel and R. Works offline. An MCP server lets AI assistants plan and analyse experiments with you.",
+    "shortDescription": "Efficiency analysis with DEA",
+    "longDescription": "Effismith is a free desktop app for data envelopment analysis (DEA). Import a table of firms, banks, provinces or schools, choose inputs and outputs, and get efficiency scores (CCR, BCC, SBM, super-efficiency, undesirable outputs), targets, the Malmquist productivity index, Tobit regression and three-stage DEA. Exports to Word, Excel and R. Works offline. An MCP server lets AI assistants analyse with you.",
     "copyright": "GPL-3.0-or-later",
     "icon": [
       "icons/32x32.png",

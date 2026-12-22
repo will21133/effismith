@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+message: "If you use Effismith in your work, please cite it as below."
+title: "Effismith: open-source data envelopment analysis software with an MCP server"
+type: software
+authors:
+  - alias: will21133
+repository-code: "https://github.com/will21133/effismith"
+url: "https://github.com/will21133/effismith"
+license: GPL-3.0-or-later
+version: 0.1.0
+date-released: 2026-12-22
+keywords:
+  - data envelopment analysis
+  - DEA
+  - efficiency analysis
+  - slacks-based measure
+  - super-efficiency
+  - undesirable outputs
+  - Malmquist productivity index
+  - three-stage DEA
+  - DEAP alternative
+  - MaxDEA alternative
+  - Model Context Protocol

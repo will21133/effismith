@@ -117,12 +117,8 @@ export function threeStageTables(p: Project, r: ThreeStage, lang: Lang): Table[]
       title: zh ? '第二阶段：投入松弛的随机前沿回归' : 'Second stage: stochastic frontier regression of input slacks',
       sheet: zh ? '第二阶段SFA' : 'Stage 2 SFA',
       rows: [
-        ['', ...fits.map((s) => [s.input, s.period].filter(Boolean).join(' '))],
-        ...env.map((v, i) => [v === 'Intercept' ? (zh ? '常数项' : 'Intercept') : v, ...fits.map((s) => `${sig(s.fit!.coef[i].est)}${star(s.fit!.coef[i].p)} (${num(s.fit!.coef[i].z, 2)})`)]),
-        ['σ²', ...fits.map((s) => sig(s.fit!.sigma2))],
-        ['γ', ...fits.map((s) => num(s.fit!.gamma))],
-        ['log L', ...fits.map((s) => num(s.fit!.logLik, 2))],
-        [zh ? '单边 LR 检验' : 'One-sided LR test', ...fits.map((s) => `${num(s.fit!.lr, 2)}${star(s.fit!.lrP)}`)],
+        [zh ? '投入松弛' : 'Slack of', ...(many && fits.some((q) => q.period) ? [p.roles.period!] : []), ...env.map((v) => (v === 'Intercept' && zh ? '常数项' : v)), 'σ²', 'γ', zh ? '单边 LR' : 'One-sided LR', 'log L'],
+        ...fits.map((q) => [q.input, ...(many && fits.some((o) => o.period) ? [q.period] : []), ...env.map((_, i) => `${sig(q.fit!.coef[i].est, 3)}${star(q.fit!.coef[i].p)}${q.fit!.coef[i].z === null ? '' : ` (${num(q.fit!.coef[i].z, 2)})`}`), sig(q.fit!.sigma2, 3), num(q.fit!.gamma), `${num(q.fit!.lr, 2)}${star(q.fit!.lrP)}`, num(q.fit!.logLik, 1)]),
       ],
       note: zh ? '括号内为 z 值。正系数表示该变量增大时投入浪费增多。* p < .10，** p < .05，*** p < .01。' : 'z values in brackets. A positive coefficient means more waste of the input when the variable is larger. * p < .10, ** p < .05, *** p < .01.',
     });
