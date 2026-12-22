@@ -8,10 +8,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import type { AddressInfo } from 'node:net';
 import { Store } from '../app/store.ts';
-import { applyChange, changeSchema, emptyProject, parseProject } from '../core/model.ts';
+import { applyChange, changeSchema, editValue, emptyProject, parseProject } from '../core/model.ts';
 import { exampleProject } from '../core/example.ts';
 import { ZipReader } from '../app/zip.ts';
-import { makeExport } from '../app/exporters.ts';
+import { everything, makeExport } from '../app/exporters.ts';
+import { prepare } from '../core/analysis.ts';
+import { reportText, rScript } from '../core/report.ts';
 import { columnsOf, xlsxRows } from '../app/importers.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -113,14 +115,44 @@ test('files: sheets with short names and real numbers, a report with all parts, 
   const p = exampleProject('en');
   const z = new ZipReader(makeExport(p, 'xlsx', { lang: 'en' }).data as Buffer);
   const names = [...z.read('xl/workbook.xml')!.toString().matchAll(/sheet name="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(names, ['Scores', 'Averages', 'Targets', 'Index by period', 'Index by unit', 'Index unit x period', 'Regression', 'Stage 2 SFA', 'Stages 1 and 3', 'Text']);
+  assert.deepEqual(names, ['Scores', 'Averages', 'Targets', 'Index by period', 'Index by unit', 'Index unit x period', 'Regression', 'Stage 2 SFA', 'Stages, means', 'Stages 1 and 3', 'Text']);
   const t = columnsOf(xlsxRows(makeExport(p, 'xlsx', { lang: 'en' }).data as Buffer).slice(0, 89));
   assert.equal(typeof t.find((c) => c.name === 'Score')!.values[0], 'number');
   const doc = new ZipReader(makeExport(p, 'docx', { lang: 'zh' }).data as Buffer).read('word/document.xml')!.toString();
-  for (const x of ['三阶段 DEA', 'Malmquist', 'Tobit', '目标值与参考单元']) assert.ok(doc.includes(x), x);
+  for (const x of ['三阶段 DEA', 'Malmquist', 'Tobit', '目标值与参考单元', '数据与方法', '表 1　', '表 A1　', '附录']) assert.ok(doc.includes(x), x);
+  // Numbers of the text stay numbers in every sheet: coefficients carry their stars in a column of their own
+  const reg = xlsxRows(makeExport({ ...p, name: 'r' }, 'xlsx', { lang: 'en' }).data as Buffer);
+  assert.ok(reg.length > 80);
   const csv = (makeExport(p, 'csv', { lang: 'en' }).data as string).split('\r\n');
   assert.match(csv[0], /Hills,score,technical,pure_technical,scale$/);
   assert.equal(csv.filter(Boolean).length, 89);
+});
+
+test('a stray word in a column of numbers is kept to be corrected, not a reason to give up the column', () => {
+  const rows = [['bank', 'staff', 'loans'], ...Array.from({ length: 12 }, (_, i) => [`B${i}`, i === 4 ? 'abc' : String(10 + i), i % 2 ? '1,200' : String(800 + i)])];
+  const cols = columnsOf(rows, true);
+  assert.equal(cols[1].values[4], 'abc');
+  assert.equal(cols[1].values[3], 13);
+  assert.equal(cols[2].values[1], 1200);
+  const p = applyChange(emptyProject('x'), { data: { source: 'x.csv', columns: cols }, roles: { unit: 'bank', inputs: ['staff'], outputs: ['loans'] } }).project;
+  assert.throws(() => prepare(p), /“abc” in row 5/);
+  assert.equal(prepare(applyChange(p, { omit: [{ row: 4, why: 'unreadable' }] }).project).rows.length, 11);
+  assert.equal(prepare(applyChange(p, { data: editValue(p.data!, 4, 'staff', 14) }).project).rows.length, 12);
+});
+
+test('directional distance function in the project, the report and the R script', () => {
+  const p0 = exampleProject('en');
+  const bad = p0.data!.columns.find((c) => /co2|carbon|emission/i.test(c.name))!.name;
+  const p = applyChange(p0, { options: { measure: 'ddf', rts: 'crs' }, roles: { bads: [bad] } }).project;
+  assert.equal(p.options.orientation, 'out', 'inputs alone are no direction here');
+  const r = everything(p);
+  const text = reportText(p, r, 'en');
+  assert.match(text, /directional distance model with undesirable outputs/);
+  assert.match(text, /Malmquist–Luenberger index/);
+  assert.match(text, /1 \/ \(1 \+ β\)/);
+  assert.match(reportText(p, r, 'zh'), /方向距离函数/);
+  assert.ok(r.e.notes.some((n) => n.code === 'ddf'));
+  assert.match(rScript(p), /beta <- function/);
 });
 
 test('changing one option leaves the others alone', () => {

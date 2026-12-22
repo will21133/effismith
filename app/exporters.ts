@@ -1,7 +1,7 @@
 // Files for the researcher: report in Word, tables in Excel, scores as CSV, an R script.
 import { APP_VERSION, FILE_EXT, UserError, type Project } from '../core/model.ts';
 import { efficiency, explain, prepare, productivity, threeStage } from '../core/analysis.ts';
-import { explainTable, productivityTables, reportText, rScript, scoreTable, summaryTable, targetTable, threeStageTables, type Table } from '../core/report.ts';
+import { explainTable, productivityTables, reportParts, reportText, rScript, scoreTable, summaryTable, targetTable, threeStageTables, type Part, type Table } from '../core/report.ts';
 import { escapeXml } from '../core/xml.ts';
 import { zip } from './zip.ts';
 
@@ -93,7 +93,7 @@ export function writeXlsx(sheets: Sheet[]): Buffer {
 // ---------- Word ----------
 
 export type Block =
-  | { kind: 'title' | 'h1' | 'h2' | 'p' | 'note'; text: string }
+  | { kind: 'title' | 'h1' | 'h2' | 'p' | 'note' | 'caption'; text: string }
   | { kind: 'quote'; text: string; source: string }
   | { kind: 'table'; rows: string[][] }
   | { kind: 'image'; data: Buffer; w: number; h: number };
@@ -111,6 +111,7 @@ export function writeDocx(blocks: Block[], lang: Lang): Buffer {
       if (b.kind === 'title') return para('Title', run(b.text));
       if (b.kind === 'h1') return para('Heading1', run(b.text));
       if (b.kind === 'h2') return para('Heading2', run(b.text));
+      if (b.kind === 'caption') return para('Caption', run(b.text));
       if (b.kind === 'note') return para('Note', run(b.text));
       if (b.kind === 'p') return para('Normal', run(b.text));
       if (b.kind === 'quote') return para('Quote', run(b.text)) + para('Source', run(b.source));
@@ -159,6 +160,7 @@ export function writeDocx(blocks: Block[], lang: Lang): Buffer {
 <w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:before="240" w:after="80"/><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/><w:sz w:val="25"/></w:rPr></w:style>
 <w:style w:type="paragraph" w:styleId="Quote"><w:name w:val="Quote"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:ind w:left="567"/><w:spacing w:after="40"/></w:pPr><w:rPr><w:i/></w:rPr></w:style>
 <w:style w:type="paragraph" w:styleId="Source"><w:name w:val="Quote source"/><w:basedOn w:val="Normal"/><w:pPr><w:ind w:left="567"/><w:spacing w:after="200"/></w:pPr><w:rPr><w:color w:val="666666"/><w:sz w:val="18"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="Caption"><w:name w:val="caption"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:before="200" w:after="60"/></w:pPr><w:rPr><w:b/><w:sz w:val="20"/></w:rPr></w:style>
 <w:style w:type="paragraph" w:styleId="Note"><w:name w:val="Note"/><w:basedOn w:val="Normal"/><w:rPr><w:color w:val="555555"/><w:sz w:val="20"/></w:rPr></w:style>
 <w:style w:type="table" w:styleId="Grid"><w:name w:val="Table Grid"/><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="4" w:color="BFBFBF"/><w:left w:val="single" w:sz="4" w:color="BFBFBF"/><w:bottom w:val="single" w:sz="4" w:color="BFBFBF"/><w:right w:val="single" w:sz="4" w:color="BFBFBF"/><w:insideH w:val="single" w:sz="4" w:color="BFBFBF"/><w:insideV w:val="single" w:sz="4" w:color="BFBFBF"/></w:tblBorders><w:tblCellMar><w:left w:w="80" w:type="dxa"/><w:right w:w="80" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style>
 </w:styles>`;
@@ -196,7 +198,7 @@ export const EXPORT_KINDS: ExportKind[] = ['docx', 'xlsx', 'csv', 'r', 'project'
 export interface ExportInput {
   lang: Lang;
   /** Figures for the Word report: title and PNG */
-  figures?: { title: string; data: Buffer; w: number; h: number }[];
+  figures?: { title: string; part?: string; data: Buffer; w: number; h: number }[];
 }
 
 /** Local date, not UTC */
@@ -252,11 +254,28 @@ export function makeExport(p: Project, kind: ExportKind, o: ExportInput): { file
   const text = reportText(p, r, lang);
   if (kind === 'xlsx') return { fileName: `${p.name} ${L(lang, 'results', '结果')}.xlsx`, data: writeXlsx([...list.map(sheet), { name: L(lang, 'Text', '文字'), rows: text.split('\n\n').map((x) => [x]), widths: [110] }]) };
   const blocks: Block[] = [{ kind: 'title', text: p.name }, { kind: 'note', text: L(lang, `Effismith ${APP_VERSION}, ${today()}`, `Effismith ${APP_VERSION}，${today()}`) }];
-  for (const x of text.split('\n\n')) blocks.push({ kind: 'p', text: x });
-  for (const f of o.figures ?? []) blocks.push({ kind: 'image', data: f.data, w: f.w, h: f.h }, { kind: 'note', text: f.title });
-  for (const t of list) {
-    blocks.push({ kind: 'h2', text: t.title }, { kind: 'table', rows: t.rows });
+  // Text, short tables and figures of a part together; tables that run over pages go to the appendix
+  const heads: [Part, string][] = [['data', L(lang, 'Data and method', '数据与方法')], ['scores', L(lang, 'Efficiency', '效率')], ['time', L(lang, 'Productivity over time', '生产率变化')], ['env', L(lang, 'What goes with efficiency', '效率的影响因素')], ['three', L(lang, 'Three-stage DEA', '三阶段 DEA')]];
+  const said = reportParts(p, r, lang);
+  const long = (t: Table) => t.rows.length > 36;
+  const figs = (o.figures ?? []).map((f) => ({ ...f, part: f.part ?? 'scores' }));
+  const table = (t: Table, label: string) => {
+    blocks.push({ kind: 'caption', text: L(lang, `Table ${label}. ${t.title}`, `表 ${label}　${t.title}`) }, { kind: 'table', rows: t.rows });
     if (t.note) blocks.push({ kind: 'note', text: t.note });
+  };
+  const late = list.filter(long);
+  let [nt, nf] = [0, 0];
+  for (const [part, head] of heads) {
+    const texts = said.filter((x) => x.part === part);
+    if (!texts.length) continue;
+    blocks.push({ kind: 'h1', text: head });
+    for (const x of texts) blocks.push({ kind: 'p', text: x.text });
+    for (const t of list.filter((x) => x.part === part && !long(x))) table(t, String(++nt));
+    for (const f of figs.filter((x) => x.part === part)) blocks.push({ kind: 'image', data: f.data, w: f.w, h: f.h }, { kind: 'note', text: L(lang, `Figure ${++nf}. ${f.title}`, `图 ${nf}　${f.title}`) });
+    const own = late.filter((x) => x.part === part).map((x) => late.indexOf(x) + 1);
+    if (own.length) blocks.push({ kind: 'note', text: L(lang, `See also ${own.map((n) => `Table A${n}`).join(', ')} in the appendix.`, `另见附录${own.map((n) => `表 A${n}`).join('、')}。`) });
   }
+  if (late.length) blocks.push({ kind: 'h1', text: L(lang, 'Appendix', '附录') });
+  late.forEach((t, i) => table(t, `A${i + 1}`));
   return { fileName: `${p.name} ${L(lang, 'report', '报告')}.docx`, data: writeDocx(blocks, lang) };
 }

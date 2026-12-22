@@ -38,6 +38,24 @@ test('linear programmes: feasible, dual feasible and equal values on random prob
   assert.equal(solveLP({ cols: [Float64Array.of(1), Float64Array.of(-1)], c: [-1, 0], b: [1] }).status, 'unbounded');
 });
 
+test('directional distance function and Malmquist–Luenberger index as in R', () => {
+  const f = JSON.parse(file('reference_ddf.json'));
+  const u = first.map((i) => unit(i, true));
+  for (const rts of ['crs', 'vrs'] as const)
+    for (const o of ['out', 'non'] as const) {
+      const q = { measure: 'ddf', orientation: o, rts } as const;
+      const s = D.scores(u, q);
+      s.forEach((x, i) => near(x.eff, f[`ddf_${rts}_${o}`].eff[i], `DDF ${rts} ${o} ${i}`));
+      D.scores(u, { ...q, super: true }).forEach((x, i) => near(x.eff, f[`ddf_${rts}_${o}`].super[i], `super DDF ${rts} ${o} ${i}`));
+      // The targets can be reached with the reference units
+      s.forEach((x, i) => u[i].b.forEach((_, k) => near(x.peers.reduce((t, p) => t + p.w * u[p.j].b[k], 0), x.target.b[k], `undesirable output of the reference ${i}`, 1e-5)));
+    }
+  const years = [...new Set(col('year'))].sort();
+  const panel = years.map((t) => rows.filter((i) => col('year')[i] === t).map((i) => unit(i, true)));
+  D.malmquist(panel, { measure: 'ddf', orientation: 'out' }, 'adjacent').forEach((c, k) => { near(c.m, f.ml.mi[k], `ML ${k}`); near(c.ec, f.ml.ec[k], `ML efficiency ${k}`); });
+  D.malmquist(panel, { measure: 'ddf', orientation: 'out' }, 'global').forEach((c, k) => near(c.m, f.ml_global.mi[k], `global ML ${k}`));
+});
+
 test('CCR, BCC and the other returns to scale, both directions, slacks and super-efficiency as in R', () => {
   const u = first.map((i) => unit(i, false));
   for (const [r, rts] of [['crs', 'crs'], ['vrs', 'vrs'], ['drs', 'nirs'], ['irs', 'ndrs']] as const)

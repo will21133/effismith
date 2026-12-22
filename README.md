@@ -14,13 +14,15 @@ It is made for students and researchers in economics, management, public policy,
 
 ## What it does
 
-- **Models**: CCR (constant returns to scale), BCC (variable), non-increasing and non-decreasing returns; input- or output-oriented; **SBM** (slacks-based measure), also non-oriented; **undesirable outputs** such as emissions or bad loans; **super-efficiency** for both kinds, to rank efficient units.
+- **Models**: CCR (constant returns to scale), BCC (variable), non-increasing and non-decreasing returns; input- or output-oriented; **SBM** (slacks-based measure), also non-oriented; **undesirable outputs** such as emissions or bad loans; **directional distance function** (DDF; Chung, Färe and Grosskopf, 1997); **super-efficiency**, to rank efficient units.
 - **Decomposition**: technical = pure technical × scale efficiency, and whether returns to scale are increasing, constant or decreasing.
 - **What to improve**: targets, slacks and reference units for every unit, with a plot of the frontier.
-- **Panel data**: **Malmquist productivity index** split into efficiency change, technical change, pure efficiency and scale; neighbouring periods or one global frontier.
-- **Why**: **Tobit** or least-squares regression on environmental variables; **three-stage DEA** (Fried et al., 2002) with stochastic frontier regressions of the slacks.
+- **Panel data**: **Malmquist productivity index**, and with DDF and undesirable outputs the **Malmquist–Luenberger index**, split into efficiency change, technical change, pure efficiency and scale; neighbouring periods or one global frontier.
+- **Why**: **Tobit**, **truncated regression with bootstrap** (Simar and Wilson, 2007) or least-squares regression on environmental variables; **three-stage DEA** (Fried et al., 2002) with stochastic frontier regressions of the slacks.
 - **How sure**: smoothed bootstrap (Simar and Wilson, 1998) with bias-corrected scores and intervals.
-- **Checks in plain language**: too few units for the number of indicators, negative or missing values, zeros, inputs that fall when outputs rise, infeasible super-efficiency.
+- **Does the model matter?** The usual alternatives side by side, with rank correlations and the units whose rank moves most.
+- **Data you can put right**: a warning leads to its rows; correct a value or leave a row out with a reason, and the report says so.
+- **Checks in plain language**: values in the wrong unit, too few units for the number of indicators, negative or missing values, zeros, inputs that fall when outputs rise, infeasible super-efficiency.
 - **For your paper**: text with the numbers filled in, Word report with three-line tables and charts, Excel, CSV with the scores, charts as PNG or SVG, and an R script that repeats the results.
 
 Data from Excel, CSV or SPSS. In English and Chinese. Your data stays on your computer.
@@ -42,10 +44,10 @@ Get them from the [latest release](https://github.com/will21133/effismith/releas
 | Units decide what they use; results are given (public services, utilities) | Input-oriented |
 | Resources are fixed; more results are wanted (schools, sales teams) | Output-oriented |
 | Units differ a lot in size | BCC (variable returns), and look at scale efficiency |
-| Emissions, waste or bad loans matter | SBM with undesirable outputs |
+| Emissions, waste or bad loans matter | SBM with undesirable outputs, or the directional distance function |
 | Many units score 1 and must be ranked | Super-efficiency |
-| Several years | Malmquist index |
-| Units work under different conditions | Tobit regression, three-stage DEA |
+| Several years | Malmquist index; with emissions the Malmquist–Luenberger index (DDF) |
+| Units work under different conditions | Tobit or truncated regression, three-stage DEA |
 
 A common rule asks for at least max(m × s, 3 × (m + s)) units for m inputs and s outputs.
 
@@ -72,20 +74,21 @@ Then ask, for example:
 | Tool | What it does |
 |---|---|
 | `list_projects`, `create_project`, `get_project` | Projects with their roles and options |
-| `import_data`, `set_roles`, `check_data`, `leave_out_rows` | Table, meaning of the columns, problems in the data |
+| `import_data`, `set_roles`, `check_data`, `correct_values`, `leave_out_rows` | Table, meaning of the columns, problems in the data |
 | `measure_efficiency` | Scores, decomposition, returns to scale, rank, bootstrap |
+| `compare_models` | Several models side by side: do the conclusions hold? |
 | `unit_details` | Targets, gaps and reference units of one unit |
-| `productivity_change` | Malmquist index and its parts |
-| `explain_efficiency`, `three_stage` | Tobit or least squares; three-stage DEA |
+| `productivity_change` | Malmquist or Malmquist–Luenberger index and its parts |
+| `explain_efficiency`, `three_stage` | Tobit, truncated regression or least squares; three-stage DEA |
 | `report`, `export` | Text in English or Chinese; Word, Excel, CSV, R |
 
 ## Accuracy
 
-The test suite compares Effismith with R on a panel of 30 firms over four years: CCR, BCC and the other returns to scale in both directions, slacks and super-efficiency (package `Benchmarking`), SBM and super-SBM with and without undesirable outputs in three orientations (linear programmes solved with `lpSolve`), the Malmquist index and its parts, Tobit (`AER`), stochastic frontiers (`frontier`) and the bootstrap. Scores agree to 6 digits. The six-unit example of Tone (2001, 2002) is included.
+The test suite compares Effismith with R on a panel of 30 firms over four years: CCR, BCC and the other returns to scale in both directions, slacks and super-efficiency (package `Benchmarking`), SBM and super-SBM with and without undesirable outputs in three orientations and the directional distance function (linear programmes solved with `lpSolve`), the Malmquist and Malmquist–Luenberger indexes, Tobit (`AER`), truncated regression, stochastic frontiers (`frontier`) and the bootstrap. Scores agree to 6 digits. The six-unit example of Tone (2001, 2002) is included.
 
 ## FAQ
 
-**Is Effismith a free alternative to DEAP and MaxDEA?** For the models above, yes. Network DEA, window analysis, directional distance functions, cost efficiency and metafrontiers are not available yet.
+**Is Effismith a free alternative to DEAP and MaxDEA?** For the models above, yes. Network DEA, window analysis, cost efficiency and metafrontiers are not available yet.
 
 **Do I get the same numbers as DEAP 2.1?** The CRS, VRS and scale efficiency models and the Malmquist index are the same ones, so scores should agree; Effismith was checked against R, not against DEAP itself. Slacks can differ when several solutions are equally good, because DEAP uses a multi-stage method.
 

@@ -206,13 +206,15 @@ export function LinePlot({ series, x, y, w, h, legend }: { series: { name: strin
   );
 }
 
-/** Horizontal bars for many units, with an optional reference line. */
-export function Bars({ bars, max, line, label, w = 520 }: { bars: { name: string; v: number; color?: string; text: string; lo?: number; hi?: number }[]; max: number; line?: number; label: string; w?: number }) {
+/** Horizontal bars for many units, with an optional reference line. `base`: bars start there, to both sides, and the axis covers only what is needed. */
+export function Bars({ bars, max, line, label, base, w = 520 }: { bars: { name: string; v: number; color?: string; text: string; lo?: number; hi?: number }[]; max: number; line?: number; label: string; base?: number; w?: number }) {
   const rowH = bars.length > 40 ? 14 : 18;
   const width = (s: string) => [...s].reduce((n, c) => n + (c > '\u2fff' ? 11 : 6.2), 0);
   const left = Math.min(190, 14 + Math.max(30, ...bars.map((b) => width(b.name))));
   const h = bars.length * rowH + 44;
-  const X = (v: number) => left + (Math.min(v, max) / max) * (w - left - 52);
+  const [d0, d1] = base === undefined ? [0, max] : (() => { const v = [base, ...bars.map((b) => b.v)]; const [a, b] = [Math.min(...v), Math.max(...v)]; const pad = Math.max(0.005, (b - a) * 0.06); return [a - pad, b + pad]; })();
+  const X = (v: number) => left + ((Math.min(v, d1) - d0) / (d1 - d0)) * (w - left - 52);
+  const from = X(base ?? 0);
   const cut = (s: string) => { let t = s; while (width(t) > left - 14 && t.length > 2) t = t.slice(0, -1); return t === s ? s : `${t.slice(0, -1)}…`; };
   return (
     <svg className="plot" viewBox={`0 0 ${w} ${h}`} fontFamily={FONT} fontSize={11}>
@@ -225,17 +227,20 @@ export function Bars({ bars, max, line, label, w = 520 }: { bars: { name: string
               {cut(b.name)}
               <title>{b.name}</title>
             </text>
-            <rect x={left} y={y + 2} width={Math.max(0.5, X(b.v) - left)} height={rowH - 4} fill={b.color ?? COLORS[0]} rx={1.5} />
+            <rect x={Math.min(from, X(b.v))} y={y + 2} width={Math.max(0.5, Math.abs(X(b.v) - from))} height={rowH - 4} fill={b.color ?? COLORS[0]} rx={1.5} />
             {b.lo !== undefined && b.hi !== undefined && <path d={`M${X(b.lo)} ${y + rowH / 2}H${X(b.hi)}M${X(b.lo)} ${y + 5}v${rowH - 10}M${X(b.hi)} ${y + 5}v${rowH - 10}`} stroke={INK} strokeWidth={1.1} fill="none" />}
-            <text x={Math.max(X(b.v), b.hi !== undefined ? X(b.hi) : 0) + 5} y={y + rowH / 2 + 3.5} fill={INK}>
-              {b.text}
-            </text>
           </g>
         );
       })}
       {line !== undefined && <line x1={X(line)} x2={X(line)} y1={4} y2={h - 34} stroke="#c0392b" strokeDasharray="4 3" />}
+      {base !== undefined && <line x1={from} x2={from} y1={4} y2={h - 34} stroke="#9aa0a8" />}
+      {bars.map((b, i) => (
+        <text key={i} x={Math.max(from, X(b.v), b.hi !== undefined ? X(b.hi) : 0) + 5} y={8 + i * rowH + rowH / 2 + 3.5} fill={INK} stroke="#ffffff" strokeWidth={3} paintOrder="stroke">
+          {b.text}
+        </text>
+      ))}
       <line x1={left} x2={w - 52} y1={h - 34} y2={h - 34} stroke="#9aa0a8" />
-      {ticks(0, max, 5).map((v) => (
+      {ticks(d0, d1, 5).map((v) => (
         <g key={v}>
           <line x1={X(v)} x2={X(v)} y1={h - 34} y2={h - 30} stroke="#9aa0a8" />
           <text x={X(v)} y={h - 19} textAnchor="middle" fill={INK}>

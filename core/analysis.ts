@@ -39,11 +39,12 @@ export function prepare(p: Project): Prepared {
   const n = d.columns[0]?.values.length ?? 0;
   const used = [...roles.inputs, ...roles.outputs, ...roles.bads];
   const quant = [...used, ...roles.env];
-  for (const c of quant) {
-    const t = col(c).find((v) => typeof v === 'string' && v.trim() !== '');
-    if (t !== undefined) throw new UserError(`${c} contains text (“${String(t).slice(0, 40)}”), so it cannot be used as a quantity.`, `${c} 里有文字（“${String(t).slice(0, 40)}”），不能作为数量使用。`);
-  }
   const omit = new Set(p.omit.map((o) => o.row));
+  for (const c of quant) {
+    const at = col(c).flatMap((v, i) => (typeof v === 'string' && v.trim() !== '' && !omit.has(i) ? [i] : []));
+    const cells = at.slice(0, 4).map((i) => ({ i, v: String(col(c)[i]).slice(0, 40) }));
+    if (at.length) throw new UserError(`${c} contains text (${cells.map((x) => `“${x.v}” in row ${x.i + 1}`).join(', ')}${at.length > 4 ? ` and ${at.length - 4} more` : ''}), so it cannot be used as a quantity. Correct it, or leave the row out.`, `${c} 里有文字（${cells.map((x) => `第 ${x.i + 1} 行的“${x.v}”`).join('、')}${at.length > 4 ? ` 等 ${at.length} 处` : ''}），不能作为数量使用。请更正，或剔除该行。`);
+  }
   const names = roles.unit ? col(roles.unit) : null;
   const times = roles.period ? col(roles.period) : null;
   const rows: Row[] = [];
@@ -122,7 +123,7 @@ export function prepare(p: Project): Prepared {
   const wrong: string[] = [];
   roles.inputs.forEach((a, i) => roles.outputs.forEach((b, j) => { const c = cor(rows.map((r) => r.q.x[i]), rows.map((r) => r.q.y[j])); if (c < -0.1) wrong.push(`${a} – ${b} (r = ${c.toFixed(2)})`); }));
   if (wrong.length) notes.push({ level: 'warn', code: 'sign', en: `Negative correlation between an input and an output: ${list(wrong, 4)}. DEA assumes that more input allows more output; check the choice of indicators.`, zh: `投入与产出负相关：${list(wrong, 4)}。DEA 假设投入越多产出越多，请检查指标选择。` });
-  if (roles.bads.length && p.options.measure === 'radial') notes.push({ level: 'info', code: 'bads', en: `In the proportional model ${list(roles.bads)} ${roles.bads.length > 1 ? 'are' : 'is'} treated as an input (less is better). SBM handles undesirable outputs directly.`, zh: `径向模型把 ${list(roles.bads)} 当作投入处理（越少越好）。SBM 模型可以直接处理非期望产出。` });
+  if (roles.bads.length && p.options.measure === 'radial') notes.push({ level: 'info', code: 'bads', en: `In the proportional model ${list(roles.bads)} ${roles.bads.length > 1 ? 'are' : 'is'} treated as an input (less is better). SBM and the directional distance function (DDF) handle undesirable outputs directly.`, zh: `径向模型把 ${list(roles.bads)} 当作投入处理（越少越好）。SBM 和方向距离函数（DDF）可以直接处理非期望产出。` });
   return { rows, periods, dropped, notes };
 }
 
@@ -189,11 +190,21 @@ export function efficiency(p: Project, pre = prepare(p), progress?: (done: numbe
     );
   }
   const fail = results.filter((r) => r.eff === null);
-  if (fail.length) notes.push({ level: 'warn', code: 'infeasible', en: `No super-efficiency score exists for ${list(fail.map((r) => r.unit))}: with these returns to scale no combination of the others can match ${fail.length > 1 ? 'them' : 'it'}. Report this, or use constant returns to scale or SBM.`, zh: `${list(fail.map((r) => r.unit))} 没有超效率值：在当前规模报酬假设下，其他单元的任何组合都达不到它的水平。请在文中说明，或改用规模报酬不变或 SBM。` });
+  if (fail.length) {
+    // One unit in many years is named once
+    const by = new Map<string, string[]>();
+    for (const r of fail) by.set(r.unit, [...(by.get(r.unit) ?? []), r.period]);
+    const en = list([...by].map(([u, t]) => (pre.periods.length < 2 ? u : t.length === pre.periods.length ? `${u} (every period)` : `${u} (${t.join(', ')})`)));
+    const zh = list([...by].map(([u, t]) => (pre.periods.length < 2 ? u : t.length === pre.periods.length ? `${u}（所有时期）` : `${u}（${t.join('、')}）`)));
+    const way = o.measure === 'radial' ? ['constant returns to scale or SBM', '规模报酬不变或 SBM'] : ['constant returns to scale', '规模报酬不变'];
+    notes.push(o.super ? { level: 'warn', code: 'infeasible', en: `No super-efficiency score exists for ${en}: with these returns to scale no combination of the others can match ${fail.length > 1 ? 'them' : 'it'}. Report this${o.measure === 'ddf' ? '.' : `, or use ${way[0]}.`}`, zh: `${zh} 没有超效率值：在当前规模报酬假设下，其他单元的任何组合都达不到它的水平。请在文中说明${o.measure === 'ddf' ? '。' : `，或改用${way[1]}。`}` } : { level: 'warn', code: 'infeasible', en: `No score could be computed for ${en}.`, zh: `${zh} 无法计算得分。` });
+  }
+  if (o.measure === 'ddf') notes.push({ level: 'info', code: 'ddf', en: `The score is 1 / (1 + β). β is the share by which outputs could rise while ${[...(p.roles.bads.length ? ['undesirable outputs'] : []), ...(o.orientation === 'non' ? ['inputs'] : [])].join(' and ') || 'inputs do not rise'}${p.roles.bads.length || o.orientation === 'non' ? ' fall by the same share' : ''}: β = 1 / score − 1.`, zh: `得分为 1 / (1 + β)。β 是产出可以增加${p.roles.bads.length || o.orientation === 'non' ? `、同时${[...(p.roles.bads.length ? ['非期望产出'] : []), ...(o.orientation === 'non' ? ['投入'] : [])].join('和')}可以减少` : ''}的同一比例：β = 1 / 得分 − 1。` });
+  if (results.some((r) => r.boot)) notes.push({ level: 'info', code: 'interval', en: 'The intervals lie below the scores, also for units that score 1, and that is no mistake: the best units in the data are not the best possible, so every score is somewhat too high. The bootstrap estimates by how much.', zh: '区间低于得分（包括得分为 1 的单元），这不是错误：数据中最好的单元并不是可能达到的最好水平，因此所有得分都偏高，自助法估计的正是偏高多少。' });
   const all = results.filter(isEfficient).length;
   if (!o.super && results.length >= 6 && all / results.length > 0.5) notes.push({ level: 'warn', code: 'many', en: `${all} of ${results.length} scores are 1: the model hardly separates the units. Use fewer indicators, or super-efficiency to rank the efficient ones.`, zh: `${results.length} 个得分中有 ${all} 个为 1，模型几乎分不出高低。可以减少指标，或用超效率给有效单元排名。` });
   if (o.bootstrap && o.super && o.measure === 'radial') notes.push({ level: 'info', code: 'superboot', en: 'The bias-corrected scores and intervals refer to the ordinary score (at most 1), not to the super-efficiency score.', zh: '偏差校正得分和区间针对普通效率得分（不超过 1），不是超效率得分。' });
-  if (o.bootstrap && o.measure === 'sbm') notes.push({ level: 'info', code: 'noboot', en: 'Bootstrap intervals are available for the proportional model only.', zh: '自助法区间只适用于径向模型。' });
+  if (o.bootstrap && o.measure !== 'radial') notes.push({ level: 'info', code: 'noboot', en: 'Bootstrap intervals are available for the proportional model only.', zh: '自助法区间只适用于径向模型。' });
   const summary = (pre.periods.length > 1 ? pre.periods : [pre.periods[0]]).map((t) => {
     const g = results.filter((r) => r.period === t);
     const e = num(g.map((r) => r.eff));
@@ -227,6 +238,7 @@ export function compareModels(p: Project, variants: Variant[], period?: string):
     const r = p.roles;
     const options = { ...p.options, ...o };
     if (options.measure === 'radial' && options.orientation === 'non') options.orientation = 'in';
+    if (options.measure === 'ddf' && options.orientation === 'in') options.orientation = 'out';
     return { p: { ...p, options, roles: { ...r, inputs: keep(r.inputs), outputs: keep(r.outputs), bads: keep(r.bads) } }, without };
   })];
   const res = sets.map((x) => new Map(efficiency({ ...x.p, options: { ...x.p.options, bootstrap: 0 } }).results.filter((r) => period === undefined || r.period === period).map((r) => [r.row, r])));
@@ -251,7 +263,8 @@ export interface Productivity {
   total: { m: number | null; ec: number | null; tc: number | null; pec: number | null; sec: number | null };
   notes: Note[];
 }
-const parts = (c: Change[]) => ({ m: geomean(c.map((x) => x.m)), ec: geomean(c.map((x) => x.ec)), tc: geomean(c.map((x) => x.tc)), pec: geomean(c.map((x) => x.pec)), sec: geomean(c.map((x) => x.sec)) });
+/** Averages of the values that exist, all parts from the same units, so that they still multiply up. */
+const parts = (all: Change[]) => { const c = all.filter((x) => x.m !== null && x.ec !== null); return { m: geomean(c.map((x) => x.m)), ec: geomean(c.map((x) => x.ec)), tc: geomean(c.map((x) => x.tc)), pec: geomean(c.map((x) => x.pec)), sec: geomean(c.map((x) => x.sec)) }; };
 
 /** Malmquist index of units that are observed in every period. */
 export function productivity(p: Project, pre = prepare(p)): Productivity {
@@ -270,7 +283,7 @@ export function productivity(p: Project, pre = prepare(p)): Productivity {
   if (o.measure === 'sbm' && o.index === 'adjacent') notes.push({ level: 'info', code: 'global', en: 'With SBM the index uses one global frontier for all periods.', zh: 'SBM 模型下，指数使用所有时期共同的全局前沿。' });
   const changes = malmquist(panel, o, kind);
   const bad = changes.filter((c) => c.m === null);
-  if (bad.length) notes.push({ level: 'warn', code: 'undefined', en: `${bad.length} index value${bad.length > 1 ? 's' : ''} could not be computed.`, zh: `有 ${bad.length} 个指数值无法计算。` });
+  if (bad.length) notes.push({ level: 'warn', code: 'undefined', en: `${bad.length} index value${bad.length > 1 ? 's' : ''} could not be computed, because a unit lies outside what the other period's frontier can describe; the averages are over the other ${changes.length - bad.length}. Say so in the paper.${kind === 'adjacent' ? ' The global frontier always has a solution.' : ''}`, zh: `有 ${bad.length} 个指数值无法计算，因为该单元超出了另一时期前沿面能描述的范围；平均值按其余 ${changes.length - bad.length} 个计算，请在文中说明。${kind === 'adjacent' ? '改用全局前沿则总有解。' : ''}` });
   return {
     units,
     gone,

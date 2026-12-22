@@ -4,8 +4,11 @@ import { isEfficient, type Efficiency, type Explained, type Productivity, type T
 import type { Coefficient } from './stats.ts';
 
 export type Lang = 'en' | 'zh';
+export type Part = 'data' | 'scores' | 'time' | 'env' | 'three';
 export interface Table {
   title: string;
+  /** Part of the report it belongs to */
+  part?: Part;
   rows: string[][];
   note?: string;
   /** The same with full precision and one number per cell, for Excel */
@@ -20,7 +23,10 @@ export const sig = (v: number | null | undefined, s = 4): string => {
   if (v === null || v === undefined || !Number.isFinite(v)) return '–';
   if (Math.abs(v) < 1e-12) return '0';
   const a = Math.abs(v);
-  if (a >= 1e9 || a < 1e-5) return `${v < 0 ? '−' : ''}${a.toExponential(s - 1).replace('e+', '×10^').replace('e-', '×10^−')}`;
+  if (a >= 1e9 || a < 1e-5) {
+    const [m, e] = a.toExponential(s - 1).split('e');
+    return `${v < 0 ? '−' : ''}${m}×10${[...e.replace('+', '')].map((c) => (c === '-' ? '⁻' : '⁰¹²³⁴⁵⁶⁷⁸⁹'[Number(c)])).join('')}`;
+  }
   const d = Math.max(0, Math.min(8, s - 1 - Math.floor(Math.log10(a))));
   return (v < 0 && Number(a.toFixed(d)) !== 0 ? '−' : '') + a.toFixed(d);
 };
@@ -33,9 +39,9 @@ export function modelName(p: Project, lang: Lang): string {
   const o = p.options;
   const rts = { crs: zh ? '规模报酬不变' : 'constant returns to scale', vrs: zh ? '规模报酬可变' : 'variable returns to scale', nirs: zh ? '规模报酬非递增' : 'non-increasing returns to scale', ndrs: zh ? '规模报酬非递减' : 'non-decreasing returns to scale' }[o.rts];
   const ori = { in: zh ? '投入导向' : 'input-oriented', out: zh ? '产出导向' : 'output-oriented', non: zh ? '非导向' : 'non-oriented' }[o.orientation];
-  const base = o.measure === 'sbm' ? 'SBM' : o.rts === 'crs' ? 'CCR' : o.rts === 'vrs' ? 'BCC' : zh ? '径向 DEA' : 'radial DEA';
-  const bad = o.measure === 'sbm' && p.roles.bads.length ? (zh ? '考虑非期望产出的' : ' with undesirable outputs') : '';
-  return zh ? `${bad}${ori}${o.super ? '超效率' : ''} ${base} 模型（${rts}）` : `${ori} ${o.super ? 'super-efficiency ' : ''}${base} model${bad} (${rts})`;
+  const base = o.measure === 'ddf' ? (zh ? '方向距离函数（DDF）' : 'directional distance') : o.measure === 'sbm' ? 'SBM' : o.rts === 'crs' ? 'CCR' : o.rts === 'vrs' ? 'BCC' : zh ? '径向 DEA' : 'radial DEA';
+  const bad = o.measure !== 'radial' && p.roles.bads.length ? (zh ? '考虑非期望产出的' : ' with undesirable outputs') : '';
+  return zh ? `${bad}${ori}${o.super ? '超效率' : ''}${o.measure === 'ddf' ? base : ` ${base} `}模型（${rts}）` : `${ori} ${o.super ? 'super-efficiency ' : ''}${base} model${bad} (${rts})`;
 }
 const RTS = { constant: ['constant', '不变'], increasing: ['increasing', '递增'], decreasing: ['decreasing', '递减'] } as const;
 export const rtsName = (r: UnitResult['rts'], lang: Lang) => (r ? RTS[r][lang === 'zh' ? 1 : 0] : '–');
@@ -48,6 +54,7 @@ export function scoreTable(p: Project, e: Efficiency, lang: Lang): Table {
   const unit = p.roles.unit ?? (zh ? '单元' : 'Unit');
   return {
     title: zh ? '效率得分' : 'Efficiency scores',
+    part: 'scores',
     sheet: zh ? '效率得分' : 'Scores',
     rows: [
       [unit, ...(many ? [p.roles.period!] : []), zh ? '得分' : 'Score', zh ? '排名' : 'Rank', zh ? '综合技术效率（CRS）' : 'Technical (CRS)', zh ? '纯技术效率（VRS）' : 'Pure technical (VRS)', zh ? '规模效率' : 'Scale', zh ? '规模报酬' : 'Returns to scale', zh ? '被参考次数' : 'Reference for', ...(boot ? [zh ? '偏差校正得分' : 'Bias-corrected', '95% CI'] : [])],
@@ -61,6 +68,7 @@ export function summaryTable(p: Project, e: Efficiency, lang: Lang): Table {
   const zh = lang === 'zh';
   return {
     title: zh ? '各时期平均效率' : 'Average efficiency by period',
+    part: 'scores',
     sheet: zh ? '平均效率' : 'Averages',
     rows: [
       [p.roles.period ?? (zh ? '时期' : 'Period'), 'n', zh ? '平均得分' : 'Mean score', zh ? '标准差' : 'SD', zh ? '最小' : 'Min', zh ? '有效单元数' : 'Efficient units', zh ? '综合技术效率' : 'Technical', zh ? '纯技术效率' : 'Pure technical', zh ? '规模效率' : 'Scale'],
@@ -81,29 +89,33 @@ export function targetTable(p: Project, e: Efficiency, lang: Lang): Table {
     const col = (l: string[], k: 'x' | 'y' | 'b') => l.map((c, i) => ({ c, t: r.score.target[k][i], s: r.score.slack[k][i], k }));
     const cells = [...col(inputs, 'x'), ...col(outputs, 'y'), ...col(bads, 'b')];
     const refs = r.peers.filter((q) => !(q.unit === r.unit && q.period === r.period)).map((q) => `${who(q, many && p.options.frontier === 'pooled')} (${num(q.w, 2)})`).join(', ');
-    data.push([who(r, many), r.eff, ...cells.flatMap(({ c, t }) => { const a = p.data!.columns.find((q) => q.name === c)!.values[r.row] as number; return [a, t, a ? (100 * (t - a)) / a : null]; }), refs]);
+    data.push([who(r, many), r.eff, ...cells.flatMap(({ c, t, s, k }) => { const a = p.data!.columns.find((q) => q.name === c)!.values[r.row] as number; return [a, t, a ? (100 * (t - a)) / a : null, k === 'y' ? s : s && -s]; }), refs]);
     rows.push([who(r, many), num(r.eff), ...cells.map(({ c, t }) => { const a = p.data!.columns.find((q) => q.name === c)!.values[r.row] as number; const d = a ? (100 * (t - a)) / a : 0; return `${sig(t)}${Math.abs(d) >= 0.05 ? ` (${d > 0 ? '+' : '−'}${Math.abs(d).toFixed(1)}%)` : ''}`; }), r.peers.filter((q) => !(q.unit === r.unit && q.period === r.period)).slice(0, 6).map((q) => `${who(q, many && p.options.frontier === 'pooled')} (${num(q.w, 2)})`).join(', ') || '–']);
   }
-  const wide = [...inputs, ...outputs, ...bads].flatMap((c) => (zh ? [`${c} 现值`, `${c} 目标值`, `${c} 变化 %`] : [`${c} now`, `${c} target`, `${c} change %`]));
+  const wide = [...inputs, ...outputs, ...bads].flatMap((c) => (zh ? [`${c} 现值`, `${c} 目标值`, `${c} 变化 %`, `${c} 其中松弛`] : [`${c} now`, `${c} target`, `${c} change %`, `${c} of which slack`]));
   data.unshift([p.roles.unit ?? (zh ? '单元' : 'Unit'), zh ? '得分' : 'Score', ...wide, zh ? '参考单元（权重）' : 'Reference units (weight)']);
   return {
     data,
     title: zh ? '目标值与参考单元' : 'Targets and reference units',
+    part: 'scores',
     sheet: zh ? '目标值' : 'Targets',
     rows: [[p.roles.unit ?? (zh ? '单元' : 'Unit'), zh ? '得分' : 'Score', ...inputs.map((c) => `${c} (${zh ? '投入' : 'in'})`), ...outputs.map((c) => `${c} (${zh ? '产出' : 'out'})`), ...bads.map((c) => `${c} (${zh ? '非期望' : 'undesirable'})`), zh ? '参考单元（权重）' : 'Reference units (weight)'], ...rows],
     note: zh ? '目标值：达到有效时的数值；括号内为相对现值的变化。' : 'Target: the value at which the unit would be efficient; in brackets the change from the present value.',
   };
 }
+/** With the directional distance function and undesirable outputs the index is named after Luenberger as well. */
+export const indexName = (p: Project) => (p.options.measure === 'ddf' && p.roles.bads.length ? 'Malmquist–Luenberger' : 'Malmquist');
 export function productivityTables(p: Project, m: Productivity, lang: Lang): Table[] {
   const zh = lang === 'zh';
-  const head = [zh ? '技术效率变化' : 'Efficiency change', zh ? '技术进步' : 'Technical change', zh ? '纯技术效率变化' : 'Pure efficiency change', zh ? '规模效率变化' : 'Scale change', zh ? '全要素生产率' : 'Malmquist (TFP)'];
+  const idx = indexName(p);
+  const head = [zh ? '技术效率变化' : 'Efficiency change', zh ? '技术进步' : 'Technical change', zh ? '纯技术效率变化' : 'Pure efficiency change', zh ? '规模效率变化' : 'Scale change', zh ? '全要素生产率' : `${idx} (TFP)`];
   const cells = (x: { m: number | null; ec: number | null; tc: number | null; pec: number | null; sec: number | null }) => [num(x.ec), num(x.tc), num(x.pec), num(x.sec), num(x.m)];
   const raw = (x: { m: number | null; ec: number | null; tc: number | null; pec: number | null; sec: number | null }) => [x.ec, x.tc, x.pec, x.sec, x.m];
   const note = zh ? '大于 1 表示提高。平均值为几何平均。全要素生产率 = 技术效率变化 × 技术进步；技术效率变化 = 纯技术效率变化 × 规模效率变化。' : 'Above 1: improvement. Averages are geometric means. TFP = efficiency change × technical change; efficiency change = pure efficiency change × scale change.';
   return [
-    { title: zh ? '各时期的 Malmquist 指数' : 'Malmquist index by period', sheet: zh ? '指数-时期' : 'Index by period', rows: [[zh ? '时期' : 'Period', ...head], ...m.byPeriod.map((x) => [`${x.from}–${x.to}`, ...cells(x)]), [zh ? '平均' : 'Mean', ...cells(m.total)]], data: [...m.byPeriod.map((x) => [`${x.from}–${x.to}`, ...raw(x)]), [zh ? '平均' : 'Mean', ...raw(m.total)]], note },
-    { title: zh ? '各单元的 Malmquist 指数（各时期平均）' : 'Malmquist index by unit (mean over the periods)', sheet: zh ? '指数-单元' : 'Index by unit', rows: [[p.roles.unit ?? (zh ? '单元' : 'Unit'), ...head], ...m.byUnit.map((x) => [x.unit, ...cells(x)]), [zh ? '平均' : 'Mean', ...cells(m.total)]], data: [...m.byUnit.map((x) => [x.unit, ...raw(x)]), [zh ? '平均' : 'Mean', ...raw(m.total)]], note },
-    ...(m.periods.length > 2 ? [{ title: zh ? '各单元逐期的 Malmquist 指数（全要素生产率）' : 'Malmquist index (TFP) by unit and period', sheet: zh ? '指数-逐期' : 'Index unit x period', rows: [[p.roles.unit ?? (zh ? '单元' : 'Unit'), ...m.byPeriod.map((x) => `${x.from}–${x.to}`), zh ? '累计' : 'Cumulative'], ...m.units.map((u, i) => { const l = m.changes.filter((c) => c.unit === i); return [u, ...l.map((c) => num(c.m)), num(chain(l.map((c) => c.m)))]; })], note: zh ? '累计：各期指数的乘积，即末期相对于首期的变化。' : 'Cumulative: product of the period values, the change from the first to the last period.' }] : []),
+    { part: 'time', title: zh ? `各时期的 ${idx} 指数` : `${idx} index by period`, sheet: zh ? '指数-时期' : 'Index by period', rows: [[zh ? '时期' : 'Period', ...head], ...m.byPeriod.map((x) => [`${x.from}–${x.to}`, ...cells(x)]), [zh ? '平均' : 'Mean', ...cells(m.total)]], data: [...m.byPeriod.map((x) => [`${x.from}–${x.to}`, ...raw(x)]), [zh ? '平均' : 'Mean', ...raw(m.total)]], note },
+    { part: 'time', title: zh ? `各单元的 ${idx} 指数（各时期平均）` : `${idx} index by unit (mean over the periods)`, sheet: zh ? '指数-单元' : 'Index by unit', rows: [[p.roles.unit ?? (zh ? '单元' : 'Unit'), ...head], ...m.byUnit.map((x) => [x.unit, ...cells(x)]), [zh ? '平均' : 'Mean', ...cells(m.total)]], data: [...m.byUnit.map((x) => [x.unit, ...raw(x)]), [zh ? '平均' : 'Mean', ...raw(m.total)]], note },
+    ...(m.periods.length > 2 ? [{ part: 'time' as const, title: zh ? `各单元逐期的 ${idx} 指数（全要素生产率）` : `${idx} index (TFP) by unit and period`, data: m.units.map((u, i) => { const l = m.changes.filter((c) => c.unit === i).map((c) => c.m); return [u, ...l, chain(l)]; }), sheet: zh ? '指数-逐期' : 'Index unit x period', rows: [[p.roles.unit ?? (zh ? '单元' : 'Unit'), ...m.byPeriod.map((x) => `${x.from}–${x.to}`), zh ? '累计' : 'Cumulative'], ...m.units.map((u, i) => { const l = m.changes.filter((c) => c.unit === i); return [u, ...l.map((c) => num(c.m)), num(chain(l.map((c) => c.m)))]; })], note: zh ? '累计：各期指数的乘积，即末期相对于首期的变化。' : 'Cumulative: product of the period values, the change from the first to the last period.' }] : []),
   ];
 }
 /** Product of the period changes */
@@ -125,10 +137,12 @@ export function explainTable(p: Project, x: Explained, lang: Lang): Table {
       : `; R² = ${num(x.ols!.r2)}`;
   return {
     title: zh ? `效率的影响因素（${name}回归）` : `What goes with efficiency (${name} regression)`,
+    part: 'env',
     sheet: zh ? '影响因素' : 'Regression',
     rows: q
       ? [[zh ? '变量' : 'Variable', zh ? '系数' : 'Coefficient', zh ? '标准误' : 'SE', '95% CI', 'p'], ...q.coef.map((k) => [k.name === 'Intercept' && zh ? '常数项' : k.name, sig(k.est) + star(k.p), sig(k.se, 3), `[${sig(k.lo, 3)}, ${sig(k.hi, 3)}]`, pText(k.p)])]
       : [[zh ? '变量' : 'Variable', zh ? '系数' : 'Coefficient', zh ? '标准误' : 'SE', t ? 'z' : 't', 'p'], ...coefRows(c, zh)],
+    data: [[zh ? '变量' : 'Variable', zh ? '系数' : 'Coefficient', zh ? '显著性' : 'Significance', zh ? '标准误' : 'SE', ...(q ? [zh ? '区间下限' : 'CI low', zh ? '区间上限' : 'CI high'] : [t ? 'z' : 't']), 'p'], ...c.map((k, i) => [k.name === 'Intercept' && zh ? '常数项' : k.name, k.est, star(k.p) || null, k.se, ...(q ? [q.coef[i].lo, q.coef[i].hi] : [k.z]), k.p])],
     note: `${zh ? `因变量：${modelName(p, lang)}的得分。n = ${x.n}` : `Dependent variable: score of the ${modelName(p, lang)}. n = ${x.n}`}${about}. * p < .10, ** p < .05, *** p < .01.`,
   };
 }
@@ -140,20 +154,36 @@ export function threeStageTables(p: Project, r: ThreeStage, lang: Lang): Table[]
   const out: Table[] = [];
   if (fits.length)
     out.push({
+      part: 'three',
       title: zh ? '第二阶段：投入松弛的随机前沿回归' : 'Second stage: stochastic frontier regression of input slacks',
+      data: [[zh ? '投入松弛' : 'Slack of', ...(many && fits.some((q) => q.period) ? [p.roles.period!] : []), ...env.flatMap((v) => [v === 'Intercept' && zh ? '常数项' : v, 'z']), 'σ²', 'γ', zh ? '单边 LR' : 'One-sided LR', 'p', 'log L'], ...fits.map((q) => [q.input, ...(many && fits.some((o) => o.period) ? [q.period] : []), ...env.flatMap((_, i) => (q.fit!.gamma > 0.9999 ? [null, null] : [q.fit!.coef[i].est, q.fit!.coef[i].z])), q.fit!.sigma2, q.fit!.gamma, q.fit!.lr, q.fit!.lrP, q.fit!.logLik])],
       sheet: zh ? '第二阶段SFA' : 'Stage 2 SFA',
       rows: [
         [zh ? '投入松弛' : 'Slack of', ...(many && fits.some((q) => q.period) ? [p.roles.period!] : []), ...env.map((v) => (v === 'Intercept' && zh ? '常数项' : v)), 'σ²', 'γ', zh ? '单边 LR' : 'One-sided LR', 'log L'],
-        ...fits.map((q) => [q.input, ...(many && fits.some((o) => o.period) ? [q.period] : []), ...env.map((_, i) => `${sig(q.fit!.coef[i].est, 3)}${star(q.fit!.coef[i].p)}${q.fit!.coef[i].z === null ? '' : ` (${num(q.fit!.coef[i].z, 2)})`}`), sig(q.fit!.sigma2, 3), num(q.fit!.gamma), `${num(q.fit!.lr, 2)}${star(q.fit!.lrP)}`, num(q.fit!.logLik, 1)]),
+        ...fits.map((q) => [q.input, ...(many && fits.some((o) => o.period) ? [q.period] : []), ...env.map((_, i) => q.fit!.gamma > 0.9999 ? '–' : `${sig(q.fit!.coef[i].est, 3)}${star(q.fit!.coef[i].p)}${q.fit!.coef[i].z === null ? '' : ` (${num(q.fit!.coef[i].z, 2)})`}`), sig(q.fit!.sigma2, 3), num(q.fit!.gamma), `${num(q.fit!.lr, 2)}${star(q.fit!.lrP)}`, num(q.fit!.logLik, 1)]),
       ],
-      note: (fits.some((q) => q.fit!.coef.some((k) => k.z !== null)) ? (zh ? '括号内为 z 值。' : 'z values in brackets. ') : zh ? '估计处于边界（γ = 1），没有标准误，系数不宜解读。' : 'The estimates lie on the boundary (γ = 1): there are no standard errors, and the coefficients should not be interpreted. ') + (zh ? '正系数表示该变量增大时投入浪费增多。* p < .10，** p < .05，*** p < .01。' : 'A positive coefficient means more waste of the input when the variable is larger. * p < .10, ** p < .05, *** p < .01.'),
+      note: (fits.some((q) => q.fit!.gamma > 0.9999) ? (zh ? '–：估计处于边界（γ = 1），没有标准误，系数无法解读，因此不列出。' : '–: the estimate lies on the boundary (γ = 1), without standard errors; its coefficients mean nothing and are not shown. ') : '') + (fits.every((q) => q.fit!.gamma > 0.9999) ? (zh ? '* p < .10，** p < .05，*** p < .01。' : '* p < .10, ** p < .05, *** p < .01.') : (zh ? '括号内为 z 值。' : 'z values in brackets. ') + (zh ? '正系数表示该变量增大时投入浪费增多。* p < .10，** p < .05，*** p < .01。' : 'A positive coefficient means more waste of the input when the variable is larger. * p < .10, ** p < .05, *** p < .01.')),
     });
   const b = new Map(r.before.map((x) => [x.row, x]));
+  const cols = zh ? ['第一阶段综合', '纯技术', '规模', '第三阶段综合', '纯技术', '规模'] : ['Stage 1 technical', 'Pure', 'Scale', 'Stage 3 technical', 'Pure', 'Scale'];
+  const avg = (l: UnitResult[], f: (x: UnitResult) => number | null) => { const v = l.map(f).filter((q): q is number => q !== null); return v.length ? v.reduce((a, q) => a + q, 0) / v.length : null; };
+  const periods = [...new Set(r.after.map((x) => x.period))].sort((x, y) => Number(x) - Number(y) || x.localeCompare(y));
+  const means = [...(many ? periods : []), null].map((t) => { const g = (l: UnitResult[]) => (t === null ? l : l.filter((x) => x.period === t)); return [t ?? (zh ? '全部' : 'All'), ...[r.before, r.after].flatMap((l) => [avg(g(l), (x) => x.crs), avg(g(l), (x) => x.vrs), avg(g(l), (x) => x.scale)])]; });
   out.push({
-    title: zh ? '调整前后的效率（投入导向 DEA）' : 'Efficiency before and after the adjustment (input-oriented DEA)',
+    title: zh ? '调整前后的平均效率' : 'Mean efficiency before and after the adjustment',
+    part: 'three',
+    sheet: zh ? '三阶段平均' : 'Stages, means',
+    rows: [[many ? p.roles.period! : zh ? '单元' : 'Units', ...cols], ...means.map((q) => q.map((v, i) => (i ? num(v as number | null) : String(v))))],
+    data: means,
+  });
+  const long = [p.roles.unit ?? (zh ? '单元' : 'Unit'), ...(many ? [p.roles.period!] : []), ...cols, zh ? '规模报酬' : 'Returns to scale'];
+  out.push({
+    title: zh ? '各单元调整前后的效率（投入导向 DEA）' : 'Efficiency of the units before and after the adjustment (input-oriented DEA)',
+    part: 'three',
+    data: [long, ...r.after.map((x) => { const q = b.get(x.row)!; return [x.unit, ...(many ? [x.period] : []), q.crs, q.vrs, q.scale, x.crs, x.vrs, x.scale, rtsName(x.rts, lang)]; })],
     sheet: zh ? '三阶段对比' : 'Stages 1 and 3',
     rows: [
-      [p.roles.unit ?? (zh ? '单元' : 'Unit'), ...(many ? [p.roles.period!] : []), ...(zh ? ['第一阶段综合', '纯技术', '规模', '第三阶段综合', '纯技术', '规模', '规模报酬'] : ['Stage 1 technical', 'Pure', 'Scale', 'Stage 3 technical', 'Pure', 'Scale', 'Returns to scale'])],
+      long,
       ...r.after.map((x) => { const q = b.get(x.row)!; return [x.unit, ...(many ? [x.period] : []), num(q.crs), num(q.vrs), num(q.scale), num(x.crs), num(x.vrs), num(x.scale), rtsName(x.rts, lang)]; }),
     ],
     note: zh ? '第三阶段：把所有单元调整到最不利的环境和运气之后重新计算。' : 'Stage 3: all units put into the least favourable circumstances and luck, then scored again.',
@@ -169,12 +199,15 @@ export interface Results {
   s?: ThreeStage | null;
 }
 /** A methods and results text with the numbers filled in; paragraphs are separated by an empty line. */
-export function reportText(p: Project, r: Results, lang: Lang): string {
+export const reportText = (p: Project, r: Results, lang: Lang): string => reportParts(p, r, lang).map((x) => x.text).join('\n\n');
+export function reportParts(p: Project, r: Results, lang: Lang): { part: Part; text: string }[] {
   const zh = lang === 'zh';
   const T = (en: string, cn: string) => (zh ? cn : en);
   const { e } = r;
   const { inputs, outputs, bads, env } = p.roles;
-  const out: string[] = [];
+  const said: { part: Part; text: string }[] = [];
+  let part: Part = 'data';
+  const out = { push: (text: string) => said.push({ part, text }) };
   const scoresOf = e.results.filter((x) => x.eff !== null);
   const eff = scoresOf.filter(isEfficient);
   const avg = scoresOf.reduce((a, x) => a + x.eff!, 0) / scoresOf.length;
@@ -198,8 +231,8 @@ export function reportText(p: Project, r: Results, lang: Lang): string {
   // Data and method
   out.push(
     T(
-      `The efficiency of ${units} units${many ? ` in ${periods} periods (${e.summary[0].period} to ${e.summary[periods - 1].period}; ${e.results.length} observations)` : ''} was measured with ${/^[aeiou]/.test(model) ? 'an' : 'a'} ${model}. Inputs: ${inputs.join(', ')}; outputs: ${outputs.join(', ')}${bads.length ? `; undesirable outputs: ${bads.join(', ')}${radialBads ? ', treated as inputs in this model, since less of them is better' : ''}` : ''}.${many ? (p.options.frontier === 'pooled' ? ' All periods share one frontier.' : ' Every period has its own frontier, so scores compare the units of one period.') : ''} The calculations were done in Effismith ${APP_VERSION}.`,
-      `采用${model}测算 ${units} 个决策单元（DMU）${many ? `在 ${periods} 个时期（${e.summary[0].period} 至 ${e.summary[periods - 1].period}，共 ${e.results.length} 个观测）` : ''}的效率。投入指标为${joinZh(inputs)}，产出指标为${joinZh(outputs)}${bads.length ? `，非期望产出为${joinZh(bads)}${radialBads ? '（在本模型中按越少越好的投入处理）' : ''}` : ''}。${many ? (p.options.frontier === 'pooled' ? '所有时期共用一个前沿面。' : '每个时期分别构造前沿面，因此得分只在同一时期内可比。') : ''}计算使用 Effismith ${APP_VERSION}。`,
+      `The efficiency of ${units} units${many ? ` in ${periods} periods (${e.summary[0].period} to ${e.summary[periods - 1].period}; ${e.results.length} observations)` : ''} was measured with ${/^[aeiou]/.test(model) ? 'an' : 'a'} ${model}. Inputs: ${inputs.join(', ')}; outputs: ${outputs.join(', ')}${bads.length ? `; undesirable outputs: ${bads.join(', ')}${radialBads ? ', treated as inputs in this model, since less of them is better' : ''}` : ''}.${many ? (p.options.frontier === 'pooled' ? ' All periods share one frontier.' : ' Every period has its own frontier, so scores compare the units of one period.') : ''}${p.options.measure === 'ddf' ? ` The directional distance function (Chung, Färe and Grosskopf, 1997) gives the largest share β by which outputs can rise${bads.length ? ' and undesirable outputs fall' : ''}${p.options.orientation === 'non' ? `${bads.length ? ', and inputs fall,' : ' and inputs fall'}` : ''} together${bads.length ? '; undesirable outputs are weakly disposable' : ''}. The score is 1 / (1 + β).` : ''} The calculations were done in Effismith ${APP_VERSION}.`,
+      `采用${model}测算 ${units} 个决策单元（DMU）${many ? `在 ${periods} 个时期（${e.summary[0].period} 至 ${e.summary[periods - 1].period}，共 ${e.results.length} 个观测）` : ''}的效率。投入指标为${joinZh(inputs)}，产出指标为${joinZh(outputs)}${bads.length ? `，非期望产出为${joinZh(bads)}${radialBads ? '（在本模型中按越少越好的投入处理）' : ''}` : ''}。${many ? (p.options.frontier === 'pooled' ? '所有时期共用一个前沿面。' : '每个时期分别构造前沿面，因此得分只在同一时期内可比。') : ''}${p.options.measure === 'ddf' ? `方向距离函数（Chung、Färe 和 Grosskopf，1997）给出产出增加${bads.length ? '、非期望产出减少' : ''}${p.options.orientation === 'non' ? '、投入减少' : ''}可以同时达到的最大比例 β${bads.length ? '，非期望产出满足弱可处置性' : ''}；得分为 1 / (1 + β)。` : ''}计算使用 Effismith ${APP_VERSION}。`,
     ),
   );
   const care: string[] = [];
@@ -215,6 +248,7 @@ export function reportText(p: Project, r: Results, lang: Lang): string {
   if (care.length) out.push(care.join(zh ? '' : ' '));
 
   // Scores
+  part = 'scores';
   const c = e.results.filter((x) => x.scale !== null);
   const share = (k: UnitResult['rts']) => c.filter((x) => x.rts === k).length;
   const mean = (f: (x: UnitResult) => number | null) => c.reduce((a, x) => a + f(x)!, 0) / (c.length || 1);
@@ -234,9 +268,11 @@ export function reportText(p: Project, r: Results, lang: Lang): string {
     out.push(T(`After correction for bias with a smoothed bootstrap${ordinary} (Simar and Wilson, 1998; ${p.options.bootstrap} replications) the mean score was ${num(bc)}. Units whose 95% intervals overlap should not be ranked against each other.`, `用平滑自助法（Simar 和 Wilson，1998；${p.options.bootstrap} 次）校正偏差后${ordinary}，平均得分为 ${num(bc)}。95% 区间相互重叠的单元之间不宜排名。`));
   }
   if (r.m) {
+    part = 'time';
     const t = r.m.total;
     const pct = (v: number | null) => (v === null ? '–' : `${v >= 1 ? '+' : '−'}${Math.abs((v - 1) * 100).toFixed(1)}%`);
     const up = (v: number | null) => (v === null ? '–' : `${v >= 1 ? T('rose by', '提高') : T('fell by', '下降')} ${Math.abs((v - 1) * 100).toFixed(1)}%`);
+    const lost = r.m.changes.filter((x) => x.m === null).length;
     const best = [...r.m.byUnit].filter((x) => x.m !== null).sort((a, b) => b.m! - a.m!);
     const g = p.options.index === 'global' || p.options.measure === 'sbm';
     const drive = t.ec !== null && t.tc !== null && Math.abs(Math.log(t.tc) - Math.log(t.ec)) > 0.002 ? (Math.abs(Math.log(t.tc)) > Math.abs(Math.log(t.ec)) ? T('mainly through technical change, a shift of the frontier', '主要来自技术进步，即前沿面的移动') : T('mainly through efficiency change, the distance to the frontier', '主要来自技术效率变化，即与前沿面距离的变化')) : '';
@@ -246,12 +282,13 @@ export function reportText(p: Project, r: Results, lang: Lang): string {
     const span = (x: { from: string; to: string }) => `${x.from}–${x.to}`;
     out.push(
       T(
-        `The ${g ? 'global ' : ''}Malmquist index covers the ${r.m.units.length} units observed in every period${r.m.gone.length ? ` (without ${nameList(r.m.gone, zh)})` : ''}. Total factor productivity ${up(t.m)} a period on average${r.m.periods.length > 2 && total ? `, ${pct(total)} in all from ${first} to ${last}` : ''}${drive ? `, ${drive}` : ''}: efficiency change contributed ${pct(t.ec)} and technical change ${pct(t.tc)} a period.${by.length > 1 ? ` The strongest rise was in ${span(by[by.length - 1])} (${num(by[by.length - 1].m)}), the ${by[0].m! < 1 ? 'deepest fall' : 'weakest rise'} in ${span(by[0])} (${num(by[0].m)}; efficiency ${num(by[0].ec)}, technology ${num(by[0].tc)}).` : ''}${best.length > 1 ? ` Over the units, ${best[0].unit} had the highest mean index (${num(best[0].m)}) and ${best[best.length - 1].unit} the lowest (${num(best[best.length - 1].m)}).` : ''}`,
-        `${g ? '全局 ' : ''}Malmquist 指数基于每个时期都有数据的 ${r.m.units.length} 个单元${r.m.gone.length ? `（不含${N(nameList(r.m.gone, zh))}）` : ''}。全要素生产率平均每期${up(t.m)}${r.m.periods.length > 2 && total ? `，${first} 至 ${last} 累计 ${pct(total)}` : ''}${drive ? `，${drive}` : ''}：平均每期技术效率变化贡献 ${pct(t.ec)}，技术进步贡献 ${pct(t.tc)}。${by.length > 1 ? `提高最多的时期是 ${span(by[by.length - 1])}（${num(by[by.length - 1].m)}），${by[0].m! < 1 ? '下降最多' : '提高最少'}的是 ${span(by[0])}（${num(by[0].m)}；技术效率变化 ${num(by[0].ec)}，技术进步 ${num(by[0].tc)}）。` : ''}${best.length > 1 ? `各单元中，平均指数最高的是${N(best[0].unit)}（${num(best[0].m)}），最低的是${N(best[best.length - 1].unit)}（${num(best[best.length - 1].m)}）。` : ''}`,
+        `The ${g ? 'global ' : ''}${indexName(p)} index covers the ${r.m.units.length} units observed in every period${r.m.gone.length ? ` (without ${nameList(r.m.gone, zh)})` : ''}. ${lost ? `For ${lost} of ${r.m.changes.length} unit-periods no solution exists; the averages are over the others. ` : ''}Total factor productivity ${up(t.m)} a period on average${r.m.periods.length > 2 && total ? `, ${pct(total)} in all from ${first} to ${last}` : ''}${drive ? `, ${drive}` : ''}: efficiency change contributed ${pct(t.ec)} and technical change ${pct(t.tc)} a period.${by.length > 1 ? ` The strongest rise was in ${span(by[by.length - 1])} (${num(by[by.length - 1].m)}), the ${by[0].m! < 1 ? 'deepest fall' : 'weakest rise'} in ${span(by[0])} (${num(by[0].m)}; efficiency ${num(by[0].ec)}, technology ${num(by[0].tc)}).` : ''}${best.length > 1 ? ` Over the units, ${best[0].unit} had the highest mean index (${num(best[0].m)}) and ${best[best.length - 1].unit} the lowest (${num(best[best.length - 1].m)}).` : ''}`,
+        `${g ? '全局 ' : ''}${indexName(p)} 指数基于每个时期都有数据的 ${r.m.units.length} 个单元${r.m.gone.length ? `（不含${N(nameList(r.m.gone, zh))}）` : ''}。${lost ? `${r.m.changes.length} 个指数值中有 ${lost} 个无可行解，平均值按其余的计算。` : ''}全要素生产率平均每期${up(t.m)}${r.m.periods.length > 2 && total ? `，${first} 至 ${last} 累计 ${pct(total)}` : ''}${drive ? `，${drive}` : ''}：平均每期技术效率变化贡献 ${pct(t.ec)}，技术进步贡献 ${pct(t.tc)}。${by.length > 1 ? `提高最多的时期是 ${span(by[by.length - 1])}（${num(by[by.length - 1].m)}），${by[0].m! < 1 ? '下降最多' : '提高最少'}的是 ${span(by[0])}（${num(by[0].m)}；技术效率变化 ${num(by[0].ec)}，技术进步 ${num(by[0].tc)}）。` : ''}${best.length > 1 ? `各单元中，平均指数最高的是${N(best[0].unit)}（${num(best[0].m)}），最低的是${N(best[best.length - 1].unit)}（${num(best[best.length - 1].m)}）。` : ''}`,
       ),
     );
   }
   if (r.x) {
+    part = 'env';
     const co = coefOf(r.x).slice(1);
     const on = co.filter((q) => q.p !== null && q.p < 0.05);
     const off = co.filter((q) => !on.includes(q));
@@ -264,6 +301,7 @@ export function reportText(p: Project, r: Results, lang: Lang): string {
     );
   }
   if (r.s) {
+    part = 'three';
     const m2 = (l: UnitResult[], f: (x: UnitResult) => number | null) => { const v = l.map(f).filter((q): q is number => q !== null); return v.reduce((a, q) => a + q, 0) / (v.length || 1); };
     const { before: b, after: a } = r.s;
     const line = (f: (x: UnitResult) => number | null) => [num(m2(b, f)), num(m2(a, f))];
@@ -284,7 +322,8 @@ export function reportText(p: Project, r: Results, lang: Lang): string {
           ),
     );
   }
-  return out.join('\n\n').replace(/([\u4e00-\u9fff])\u0001(?=[!-~])/g, '$1 ').replace(/([!-~])\u0002(?=[\u4e00-\u9fff])/g, '$1 ').replace(/[\u0001\u0002]/g, '');
+  const tidy = (t: string) => t.replace(/([\u4e00-\u9fff])\u0001(?=[!-~])/g, '$1 ').replace(/([!-~])\u0002(?=[\u4e00-\u9fff])/g, '$1 ').replace(/[\u0001\u0002]/g, '');
+  return said.map((x) => ({ part: x.part, text: tidy(x.text) }));
 }
 
 /** R code (package Benchmarking) for the radial scores and the Malmquist index, so that others can check them. */
@@ -293,16 +332,21 @@ export function rScript(p: Project): string {
   const { inputs, outputs, bads, unit, period, env } = p.roles;
   const o = p.options;
   const cols = (l: string[]) => `c(${l.map(q).join(', ')})`;
+  const ddf = o.measure === 'ddf';
   const file = (p.data?.source || 'data.csv').replace(/\.(xlsx|xls|sav|tsv|txt)$/i, '.csv');
   const lines = [`# ${p.name}`, `# Exported from Effismith ${APP_VERSION}; repeats the main results with R`, `# Save the data as ${file} in the working folder first`, 'library(Benchmarking)', `d <- read.csv(${q(file)}, check.names = FALSE, fileEncoding = "UTF-8-BOM")`];
   for (const x of p.data?.edits ?? []) lines.push(`d[${x.row + 1}, ${q(x.column)}] <- ${x.to === null ? 'NA' : typeof x.to === 'number' ? x.to : q(x.to)}   # corrected by hand, was ${String(x.from ?? 'missing').replace(/[\r\n]/g, ' ')}`);
+  lines.push(`for (k in ${cols([...inputs, ...outputs, ...bads, ...env])}) if (is.character(d[[k]])) d[[k]] <- suppressWarnings(as.numeric(gsub(",", "", d[[k]])))   # 1,200 is 1200`);
   if (p.omit.length) lines.push(`d <- d[-c(${p.omit.map((x) => x.row + 1).join(', ')}), ]   # rows left out by hand`);
   lines.push(`d <- d[complete.cases(d[, ${cols([...inputs, ...outputs, ...bads])}]), ]`);
   const rts = { crs: 'crs', vrs: 'vrs', nirs: 'drs', ndrs: 'irs' }[o.rts];
   const inp = o.orientation !== 'out';
   lines.push('', 'score <- function(d) {', `  X <- as.matrix(d[, ${cols([...inputs, ...(o.measure === 'radial' ? bads : [])])}, drop = FALSE])`, `  Y <- as.matrix(d[, ${cols(outputs)}, drop = FALSE])`);
   if (o.measure === 'radial') lines.push(`  e <- eff(${o.super ? 'sdea' : 'dea'}(X, Y, RTS = ${q(rts)}, ORIENTATION = ${q(inp ? 'in' : 'out')}))`, `  crs <- eff(dea(X, Y, RTS = "crs", ORIENTATION = ${q(inp ? 'in' : 'out')})); vrs <- eff(dea(X, Y, RTS = "vrs", ORIENTATION = ${q(inp ? 'in' : 'out')}))`, inp ? '  data.frame(score = e, technical = crs, pure = vrs, scale = crs / vrs)' : '  data.frame(score = 1 / e, technical = 1 / crs, pure = 1 / vrs, scale = vrs / crs)', '}');
-  else {
+  else if (ddf) {
+    // Directional distance function, written out as a linear programme
+    lines.push(`  B <- as.matrix(d[, ${bads.length ? cols(bads) : 'integer(0)'}, drop = FALSE])`, `  beta <- function(i, J) {   # largest b: outputs up, undesirable outputs${o.orientation === 'non' ? ' and inputs' : ''} down by the share b`, `    A <- rbind(cbind(t(X[J, , drop = FALSE]), ${o.orientation === 'non' ? 'X[i, ], -X[i, ]' : '0, 0'}), cbind(t(Y[J, , drop = FALSE]), -Y[i, ], Y[i, ])${bads.length ? ', cbind(t(B[J, , drop = FALSE]), B[i, ], -B[i, ])' : ''}${o.rts === 'crs' ? '' : ', c(rep(1, length(J)), 0, 0)'})`, `    dir <- c(rep("<=", ncol(X)), rep(">=", ncol(Y)), rep("=", ncol(B))${o.rts === 'crs' ? '' : `, ${q({ vrs: '=', nirs: '<=', ndrs: '>=' }[o.rts])}`})`, `    z <- lpSolve::lp("max", c(rep(0, length(J)), 1, -1), A, dir, c(X[i, ], Y[i, ], B[i, ]${o.rts === 'crs' ? '' : ', 1'}), scale = 196)`, '    if (z$status) NA else z$objval', '  }', `  data.frame(score = 1 / (1 + sapply(seq_len(nrow(d)), function(i) beta(i, ${o.super ? 'setdiff(seq_len(nrow(d)), i)' : 'seq_len(nrow(d))'}))))`, '}');
+  } else {
     // The slacks-based measure as a linear programme
     lines.push(`  B <- as.matrix(d[, ${bads.length ? cols(bads) : 'integer(0)'}, drop = FALSE])`, '  sbm <- function(i, J, super) {', '    n <- length(J); m <- ncol(X); s <- ncol(Y); u <- ncol(B); g <- if (super) -1 else 1', '    k <- 1 + n + m + s + u; A <- NULL; dir <- NULL', '    row <- function(v, at) { r <- numeric(k); r[at] <- v; r }', '    for (q in 1:m) { A <- rbind(A, row(c(-X[i, q], X[J, q], g), c(1, 1 + 1:n, 1 + n + q))); dir <- c(dir, if (super) "<=" else "=") }', '    for (q in 1:s) { A <- rbind(A, row(c(-Y[i, q], Y[J, q], -g), c(1, 1 + 1:n, 1 + n + m + q))); dir <- c(dir, if (super) ">=" else "=") }', '    for (q in seq_len(u)) { A <- rbind(A, row(c(-B[i, q], B[J, q], g), c(1, 1 + 1:n, 1 + n + m + s + q))); dir <- c(dir, if (super) "<=" else "=") }');
     if (o.rts !== 'crs') lines.push(`    A <- rbind(A, row(c(-1, rep(1, n)), 1:(1 + n))); dir <- c(dir, ${q({ vrs: '=', nirs: '<=', ndrs: '>=' }[o.rts as 'vrs'] )})`);
@@ -319,8 +363,10 @@ export function rScript(p: Project): string {
   lines.push('print(result, digits = 4, row.names = FALSE)');
   if (period && unit && o.measure === 'radial' && o.index === 'adjacent') lines.push('', '# Malmquist index (units observed in every period)', `m <- malmquist(as.matrix(d[, ${cols([...inputs, ...bads])}]), as.matrix(d[, ${cols(outputs)}]), ID = d[[${q(unit)}]], TIME = d[[${q(period)}]], RTS = "crs", ORIENTATION = ${q(inp ? 'in' : 'out')})`, 'print(data.frame(unit = m$id, period = m$time, tfp = m$m, technical = m$tc, efficiency = m$ec), digits = 4)');
   if (o.bootstrap && o.measure === 'radial') lines.push('', '# Bias-corrected scores (random numbers and bandwidth differ, so expect small deviations)', `g <- ${period && o.frontier === 'period' ? `split(d, d[[${q(period)}]])` : 'list(d)'}`, `for (k in g) { b <- dea.boot(as.matrix(k[, ${cols([...inputs, ...bads])}, drop = FALSE]), as.matrix(k[, ${cols(outputs)}, drop = FALSE]), NREP = ${o.bootstrap}, RTS = ${q(rts)}, ORIENTATION = ${q(inp ? 'in' : 'out')}); print(cbind(k[, ${cols([...(unit ? [unit] : []), ...(period ? [period] : [])]) || 'integer(0)'}, drop = FALSE], corrected = b$eff.bc, b$conf.int), digits = 4, row.names = FALSE) }`);
-  const not = [...(period && (o.index === 'global' || o.measure === 'sbm') ? ['the global Malmquist index'] : []), ...(env.length && o.second === 'truncated' ? ['the truncated regression with bootstrap (see package rDEA)'] : []), ...(env.length ? ['three-stage DEA (see package frontier for its second stage)'] : [])];
+  const not = [...(period && (o.index === 'global' || o.measure !== 'radial') ? [`the ${o.index === 'global' || o.measure === 'sbm' ? 'global ' : ''}${indexName(p)} index`] : []), ...(env.length && o.second === 'truncated' ? ['the truncated regression with bootstrap (see package rDEA)'] : []), ...(env.length ? ['three-stage DEA (see package frontier for its second stage)'] : [])];
   if (not.length) lines.push('', `# Not repeated here: ${not.join('; ')}`);
+  // A score that rounding left a hair below 1 is still an efficient one
+  if (env.length && o.second === 'tobit' && !o.super) lines.push('', 'result$score[result$score > 1 - 1e-6] <- 1');
   if (env.length && o.second === 'ols') lines.push('', '# Second stage', `x <- cbind(result["score"], d[order(${period && o.frontier === 'period' ? `d[[${q(period)}]]` : 'seq_len(nrow(d))'}), ${cols(env)}, drop = FALSE])`, 'summary(lm(score ~ ., data = x))');
   if (env.length && o.second === 'tobit') lines.push('', '# Second stage', `x <- cbind(result["score"], d[order(${period && o.frontier === 'period' ? `d[[${q(period)}]]` : 'seq_len(nrow(d))'}), ${cols(env)}, drop = FALSE])`, `summary(AER::tobit(score ~ ., left = -Inf, right = ${o.super ? 'Inf' : '1'}, data = x))`);
   return lines.join('\n') + '\n';

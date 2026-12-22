@@ -5,7 +5,7 @@ import { basename, extname, isAbsolute } from 'node:path';
 import { z } from 'zod';
 import { APP_VERSION, UserError, applyChange, editValue, emptyProject, type Change, type Options, type Project } from '../core/model.ts';
 import { compareModels, efficiency, explain, isEfficient, prepare, productivity, threeStage, type Note, type UnitResult } from '../core/analysis.ts';
-import { chain, coefOf, modelName, reportText, type Table } from '../core/report.ts';
+import { chain, indexName, coefOf, modelName, reportText, type Table } from '../core/report.ts';
 import type { Coefficient } from '../core/stats.ts';
 import type { Store } from '../app/store.ts';
 import { DATA_EXT, importTable } from '../app/importers.ts';
@@ -21,7 +21,7 @@ export function createMcpServer(store: Store): McpServer {
   const server = new McpServer(
     { name: 'effismith', version: APP_VERSION },
     {
-      instructions: `Effismith measures the efficiency of comparable units (firms, banks, provinces, schools, ports …) by data envelopment analysis (DEA), like DEAP or MaxDEA: CCR and BCC models, slacks-based SBM with undesirable outputs, super-efficiency, scale efficiency, the Malmquist productivity index, bootstrap, Tobit regression and three-stage DEA.
+      instructions: `Effismith measures the efficiency of comparable units (firms, banks, provinces, schools, ports …) by data envelopment analysis (DEA), like DEAP or MaxDEA: CCR and BCC models, slacks-based SBM with undesirable outputs, directional distance function, super-efficiency, scale efficiency, the Malmquist and Malmquist–Luenberger productivity index, bootstrap, Tobit regression and three-stage DEA.
 Flow: create_project → import_data (a file the user names) → set_roles (which columns are inputs, outputs, undesirable outputs, environmental variables, unit names, period) → check_data, and settle what it finds with correct_values or leave_out_rows → measure_efficiency → compare_models to see whether the conclusions depend on the model → unit_details for single units → productivity_change (panel data) → explain_efficiency or three_stage (environmental variables) → report or export.
 Choosing a model: input-oriented when the units control their inputs and outputs are given (public services), output-oriented when inputs are fixed; vrs when units differ in size, crs for long-run comparison; SBM (measure sbm, orientation non) when slacks matter or there are undesirable outputs; super to rank efficient units. Ask the user which indicators make sense; the choice of inputs and outputs is a matter of their field, not of the software.
 Scores are relative: 1 means no other unit in this data does better, not that nothing can be improved. Scores from different models or data sets cannot be compared. Options given to measure_efficiency, productivity_change and explain_efficiency are saved in the project and apply to later calls and to the report; every answer names the model used. Never invent data.`,
@@ -56,8 +56,8 @@ Scores are relative: 1 means no other unit in this data does better, not that no
     return c;
   };
   const optionShape = {
-    measure: z.enum(['radial', 'sbm']).optional().describe('radial: proportional (CCR/BCC). sbm: slacks-based measure; handles undesirable outputs'),
-    orientation: z.enum(['in', 'out', 'non']).optional().describe('in: reduce inputs; out: raise outputs; non: both, only with sbm'),
+    measure: z.enum(['radial', 'sbm', 'ddf']).optional().describe('radial: proportional (CCR/BCC). sbm: slacks-based measure; handles undesirable outputs. ddf: directional distance function: outputs up and undesirable outputs down by the same share; its index over time is the Malmquist–Luenberger index'),
+    orientation: z.enum(['in', 'out', 'non']).optional().describe('in: reduce inputs; out: raise outputs (with ddf also undesirable outputs down); non: both, only with sbm and ddf'),
     returns_to_scale: z.enum(['crs', 'vrs', 'nirs', 'ndrs']).optional().describe('crs: constant (CCR); vrs: variable (BCC); nirs / ndrs: non-increasing / non-decreasing'),
     super_efficiency: z.boolean().optional().describe('Rank the efficient units by scores above 1'),
     frontier: z.enum(['period', 'pooled']).optional().describe('Panel data: one frontier for each period (default), or one for all'),
@@ -69,8 +69,10 @@ Scores are relative: 1 means no other unit in this data does better, not that no
   const withOptions = (ref: string, a: Opt, more: Partial<Options> = {}): { id: string; p: Project; keep: () => { options_changed?: string[] } } => {
     const { id, p } = open(ref);
     const o: Partial<Options> = { ...(a.measure ? { measure: a.measure } : {}), ...(a.orientation ? { orientation: a.orientation } : {}), ...(a.returns_to_scale ? { rts: a.returns_to_scale } : {}), ...(a.super_efficiency !== undefined ? { super: a.super_efficiency } : {}), ...(a.frontier ? { frontier: a.frontier } : {}), ...(a.bootstrap !== undefined ? { bootstrap: a.bootstrap } : {}), ...more };
-    if ((o.orientation ?? (a.measure ? undefined : p.options.orientation)) === 'non' && (o.measure ?? p.options.measure) === 'radial') throw new UserError('A radial model needs a direction: orientation in or out. Use measure sbm for a non-oriented model.');
+    if ((o.orientation ?? (a.measure ? undefined : p.options.orientation)) === 'non' && (o.measure ?? p.options.measure) === 'radial') throw new UserError('A radial model needs a direction: orientation in or out. Use measure sbm or ddf for a non-oriented model.');
+    if (a.orientation === 'in' && (o.measure ?? p.options.measure) === 'ddf') throw new UserError('The directional distance function raises outputs: orientation out (inputs stay) or non (inputs fall as well).');
     if (a.measure === 'sbm' && !a.orientation && p.options.measure === 'radial') o.orientation = 'non';
+    if (a.measure === 'ddf' && !a.orientation && p.options.measure !== 'ddf') o.orientation = 'out';
     if (!Object.keys(o).length) return { id, p, keep: () => ({}) };
     const next = applyChange(p, { options: o }).project;
     const changed = (Object.keys(next.options) as (keyof Options)[]).filter((k) => next.options[k] !== p.options[k]).map((k) => `${optionNames[k] ?? k}: ${p.options[k]} → ${next.options[k]}`);
@@ -130,7 +132,7 @@ Scores are relative: 1 means no other unit in this data does better, not that no
       if (!existsSync(path) || !statSync(path).isFile()) throw new UserError(`No file at ${path}.`);
       const cols = importTable(basename(path), readFileSync(path));
       const p = store.change(id, { data: { source: basename(path), columns: cols }, omit: [] }).project;
-      return { rows: cols[0]?.values.length ?? 0, columns: cols.map((c) => { const v = c.values.filter((x) => x !== null); const u = [...new Set(v)]; return { name: c.name, type: v.every((x) => typeof x === 'number') ? 'number' : 'text', different_values: u.length, examples: u.slice(0, 4), ...(v.length < c.values.length ? { missing: c.values.length - v.length } : {}) }; }), roles_kept: p.roles.inputs.length ? p.roles : undefined, next: 'set_roles, after asking the user which columns are inputs and outputs if that is not clear' };
+      return { rows: cols[0]?.values.length ?? 0, columns: cols.map((c) => { const v = c.values.filter((x) => x !== null); const u = [...new Set(v)]; return { name: c.name, ...(() => { const t = c.values.flatMap((x, i) => (typeof x === 'string' ? [i + 1] : [])); return t.length && t.length <= 0.1 * v.length ? { type: 'number', text_in_rows: t.slice(0, 10), note: 'correct these cells with correct_values, or leave the rows out' } : { type: t.length ? 'text' : 'number' }; })(), different_values: u.length, examples: u.slice(0, 4), ...(v.length < c.values.length ? { missing: c.values.length - v.length } : {}) }; }), roles_kept: p.roles.inputs.length ? p.roles : undefined, next: 'set_roles, after asking the user which columns are inputs and outputs if that is not clear' };
     }),
   );
 
@@ -156,8 +158,10 @@ Scores are relative: 1 means no other unit in this data does better, not that no
       if (dup) throw new UserError(`${dup} was given two roles.`);
       const many = (l?: string[]) => l?.map((x) => find(p, x));
       for (const c of [...(many(a.inputs) ?? []), ...(many(a.outputs) ?? []), ...(many(a.undesirable_outputs) ?? []), ...(many(a.environmental) ?? [])]) {
-        const t = p.data.columns.find((x) => x.name === c)!.values.find((v) => typeof v === 'string');
-        if (t !== undefined) throw new UserError(`${c} contains text (“${String(t).slice(0, 40)}”), so it cannot be a quantity. Nothing was changed.`);
+        const v = p.data.columns.find((x) => x.name === c)!.values;
+        const t = v.flatMap((x, i) => (typeof x === 'string' ? [i] : []));
+        // A few stray cells are for check_data; a column of text can be no quantity
+        if (t.length > 0.1 * v.length) throw new UserError(`${c} contains text (“${String(v[t[0]]).slice(0, 40)}”), so it cannot be a quantity. Nothing was changed.`);
       }
       const roles: Change['roles'] = { ...(a.unit !== undefined ? { unit: a.unit ? find(p, a.unit) : null } : {}), ...(a.period !== undefined ? { period: a.period ? find(p, a.period) : null } : {}), ...(a.inputs ? { inputs: many(a.inputs) } : {}), ...(a.outputs ? { outputs: many(a.outputs) } : {}), ...(a.undesirable_outputs ? { bads: many(a.undesirable_outputs) } : {}), ...(a.environmental ? { env: many(a.environmental) } : {}) };
       const next = store.change(id, { roles }).project;
@@ -320,7 +324,7 @@ Scores are relative: 1 means no other unit in this data does better, not that no
   server.registerTool(
     'productivity_change',
     {
-      description: 'Malmquist productivity index for panel data (needs a period column): total factor productivity, split into efficiency change (catching up) and technical change (shift of the frontier), and further into pure efficiency and scale. Above 1 = improvement. Units without data in every period are left out. measure and orientation, if given, are saved and change the model of the scores as well.',
+      description: 'Malmquist productivity index (with measure ddf and undesirable outputs: Malmquist–Luenberger) for panel data (needs a period column): total factor productivity, split into efficiency change (catching up) and technical change (shift of the frontier), and further into pure efficiency and scale. Above 1 = improvement. Units without data in every period are left out. measure and orientation, if given, are saved and change the model of the scores as well.',
       inputSchema: args({ project, index: z.enum(['adjacent', 'global']).optional().describe('adjacent: Färe et al. 1994 (default). global: one frontier over all periods, circular, always defined'), measure: optionShape.measure, orientation: optionShape.orientation, unit: z.string().optional().describe('Values of one unit for every pair of periods') }),
     },
     wrap((a: { project: string; index?: Options['index']; unit?: string } & Opt) => {
@@ -328,7 +332,8 @@ Scores are relative: 1 means no other unit in this data does better, not that no
       const m = productivity(p);
       const o = (x: { m: number | null; ec: number | null; tc: number | null; pec: number | null; sec: number | null }) => ({ tfp: r4(x.m), efficiency_change: r4(x.ec), technical_change: r4(x.tc), pure_efficiency_change: r4(x.pec), scale_change: r4(x.sec) });
       const sbm = p.options.measure === 'sbm';
-      const head = { index: `${sbm || p.options.index === 'global' ? 'global (one frontier over all periods)' : 'adjacent periods (Färe et al. 1994)'}, ${sbm ? 'SBM' : 'radial'}, ${{ in: 'input-oriented', out: 'output-oriented', non: 'non-oriented' }[p.options.orientation]}`, ...keep() };
+      const ddf = p.options.measure === 'ddf';
+      const head = { index: `${sbm || p.options.index === 'global' ? 'global (one frontier over all periods)' : `adjacent periods ${ddf ? '(Chung, Färe and Grosskopf 1997)' : '(Färe et al. 1994)'}`}, ${ddf ? `directional distance function (${indexName(p)})` : sbm ? 'SBM' : 'radial'}, ${{ in: 'input-oriented', out: 'output-oriented', non: 'non-oriented' }[p.options.orientation]}`, ...keep() };
       if (a.unit !== undefined) {
         const i = m.units.findIndex((u) => u.toLowerCase() === a.unit!.trim().toLowerCase());
         if (i < 0) throw new UserError(m.gone.some((u) => u.toLowerCase() === a.unit!.trim().toLowerCase()) ? `${a.unit} is not observed in every period, so it is not part of the index.` : `No unit “${a.unit}”. Units: ${m.units.slice(0, 40).join(', ')}.`);

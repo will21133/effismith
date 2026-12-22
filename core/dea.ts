@@ -1,4 +1,4 @@
-// Data envelopment analysis: radial (CCR, BCC), slacks-based (SBM, Tone 2001), with undesirable outputs and super-efficiency.
+// Data envelopment analysis: radial (CCR, BCC), slacks-based (SBM, Tone 2001), directional distance function (Chung, Färe and Grosskopf 1997), with undesirable outputs and super-efficiency.
 import { solveLP } from './lp.ts';
 
 /** One unit's quantities: inputs, desirable and undesirable outputs. */
@@ -10,7 +10,8 @@ export interface Unit {
 }
 export type Rts = 'crs' | 'vrs' | 'nirs' | 'ndrs';
 export interface Model {
-  measure: 'radial' | 'sbm';
+  /** ddf: outputs up and undesirable outputs down by the same share; `non` also takes inputs down */
+  measure: 'radial' | 'sbm' | 'ddf';
   orientation: 'in' | 'out' | 'non';
   rts: Rts;
   /** Leave the unit out of its own reference set, so that efficient units can be ranked */
@@ -59,6 +60,7 @@ function returns(R: Rows, rts: Rts, row: number) {
 /** Efficiency of `o` against the technology spanned by `ref`; `skip` leaves one reference unit out. */
 /** `quick`: only the score, without slacks and targets. */
 export function evaluate(o: Unit, ref: Unit[], q: Model, skip = -1, quick = false): Score {
+  if (q.measure === 'ddf') return directional(o, ref, q, skip, quick);
   return q.measure === 'radial' ? radial(o, ref, q, skip, quick) : q.super ? superSbm(o, ref, q, skip) : sbm(o, ref, q, skip);
 }
 
@@ -110,6 +112,56 @@ function radial(o: Unit, ref: Unit[], q: Model, skip: number, quick: boolean, me
     peers: idx.map((j, a) => ({ j, w: z[use.l[a]] })).filter((p) => p.w > 1e-7),
     slack: { x: sx.slice(0, k), y: sy, b: sx.slice(k) },
     target: { x: tx.slice(0, k), y: o.y.map((v, r) => v * g + sy[r]), b: tx.slice(k) },
+    sum: use.l.reduce((t, a) => t + z[a], 0),
+  };
+}
+
+/**
+ * Directional distance function: the largest β with outputs (1 + β)y and undesirable outputs (1 − β)b, and inputs (1 − β)x when not oriented.
+ * Undesirable outputs are weakly disposable (equality): they cannot be cut for free. The score is 1 / (1 + β), so the Malmquist formulas give the Malmquist–Luenberger index.
+ */
+function directional(o: Unit, ref: Unit[], q: Model, skip: number, quick: boolean): Score {
+  const { rts } = q;
+  const m = o.x.length;
+  const s = o.y.length;
+  const u = o.b.length;
+  const gx = q.orientation === 'non' ? 1 : 0;
+  const nr = m + s + u + (rts === 'crs' ? 0 : 1);
+  const idx = ref.map((_, j) => j).filter((j) => j !== skip);
+  const one = rts === 'crs' ? [] : [1];
+  const build = (beta: number | null) => {
+    const R = new Rows(nr);
+    const l = idx.map((j) => R.add([...ref[j].x.map((v, i): [number, number] => [i, v]), ...ref[j].y.map((v, r): [number, number] => [m + r, v]), ...ref[j].b.map((v, r): [number, number] => [m + s + r, v]), ...(rts === 'crs' ? [] : ([[m + s + u, 1]] as [number, number][]))]));
+    const sx = o.x.map((_, i) => R.add([[i, 1]], beta === null ? 0 : -1));
+    const sy = o.y.map((_, r) => R.add([[m + r, -1]], beta === null ? 0 : -1));
+    if (one.length) returns(R, rts, m + s + u);
+    if (beta === null) {
+      const dir = (k: number): [number, number][] => [...(gx ? o.x.map((v, i): [number, number] => [i, k * v]) : []), ...o.y.map((v, r): [number, number] => [m + r, -k * v]), ...o.b.map((v, r): [number, number] => [m + s + r, k * v])];
+      // β may be negative: against another period, or without the unit itself
+      const up = R.add(dir(1), -1);
+      const down = R.add(dir(-1), 1);
+      return { r: solveLP({ cols: R.cols, c: R.c, b: [...o.x, ...o.y, ...o.b, ...one] }), l, sx, sy, up, down };
+    }
+    return { r: solveLP({ cols: R.cols, c: R.c, b: [...o.x.map((v) => v * (1 - gx * beta)), ...o.y.map((v) => v * (1 + beta)), ...o.b.map((v) => v * (1 - beta)), ...one] }), l, sx, sy, up: -1, down: -1 };
+  };
+  const first = build(null);
+  if (first.r.status !== 'optimal') return none(o);
+  let beta = first.r.x[first.up] - first.r.x[first.down];
+  if (Math.abs(beta) < 1e-8) beta = 0;
+  if (!(beta > -1)) return none(o);
+  const eff = 1 / (1 + beta);
+  if (quick) return { ...none(o), eff };
+  // Second stage: the largest remaining slack of inputs and outputs
+  let use = build(beta);
+  if (use.r.status !== 'optimal') use = first;
+  const z = use.r.x;
+  const X = use.sx.map((k, i) => clean(z[k], o.x[i] || 1));
+  const Y = use.sy.map((k, i) => clean(z[k], o.y[i] || 1));
+  return {
+    eff,
+    peers: idx.map((j, a) => ({ j, w: z[use.l[a]] })).filter((p) => p.w > 1e-7),
+    slack: { x: X, y: Y, b: zero(u) },
+    target: { x: o.x.map((v, i) => v * (1 - gx * beta) - X[i]), y: o.y.map((v, i) => v * (1 + beta) + Y[i]), b: o.b.map((v) => v * (1 - beta)) },
     sum: use.l.reduce((t, a) => t + z[a], 0),
   };
 }
@@ -221,6 +273,8 @@ export function scores(units: Unit[], q: Model): Score[] {
 /** Scores of `units` against the technology of `ref`. */
 export function against(units: Unit[], ref: Unit[], q: Model, own = false, quick = false): Score[] {
   let keep = ref.map((_, j) => j);
+  // With weakly disposable outputs an inefficient unit can still shape the frontier: nothing may be dropped
+  if (q.measure === 'ddf') return units.map((o) => evaluate(o, ref, q, -1, quick));
   if (!own && units.length > 3) keep = frontier(ref, q);
   return units.map((o, i) => {
     const s = evaluate(o, keep.map((j) => ref[j]), q, -1, quick);

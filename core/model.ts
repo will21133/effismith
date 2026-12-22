@@ -34,7 +34,8 @@ export const rolesSchema = z.object({
 export type Roles = z.infer<typeof rolesSchema>;
 
 export const optionsSchema = z.object({
-  measure: z.enum(['radial', 'sbm']).default('radial'),
+  /** ddf: directional distance function */
+  measure: z.enum(['radial', 'sbm', 'ddf']).default('radial'),
   orientation: z.enum(['in', 'out', 'non']).default('in'),
   rts: z.enum(['crs', 'vrs', 'nirs', 'ndrs']).default('vrs'),
   super: z.boolean().default(false),
@@ -76,7 +77,8 @@ function repair(p: Project): Project {
   const rows = p.data?.columns[0]?.values.length ?? 0;
   const omit = p.omit.filter((o) => o.row < rows);
   // Proportional measures need a direction
-  const options = p.options.measure === 'radial' && p.options.orientation === 'non' ? { ...p.options, orientation: 'in' as const } : p.options;
+  const o = p.options;
+  const options = o.measure === 'radial' && o.orientation === 'non' ? { ...o, orientation: 'in' as const } : o.measure === 'ddf' && o.orientation === 'in' ? { ...o, orientation: 'out' as const } : o;
   const same = JSON.stringify(roles) === JSON.stringify(r) && omit.length === p.omit.length && options === p.options;
   return same ? p : { ...p, roles, omit, options };
 }

@@ -80,9 +80,17 @@ function Loaded({ s, onClose }: { s: ProjectState; onClose: () => void }) {
       const { columns } = await api.readTable(f.name, await fileBase64(f));
       if (!columns.length || !columns[0].values.length) return toast(L('The table is empty.', '表格是空的。'), 'error');
       // A project without a name of its own takes that of the file
-      const own = /^(New project|新项目)( \(?\d+\)?)?$/.test(s.project.name) ? { name: f.name.replace(/\.[^.]+$/, '').slice(0, 200) || s.project.name } : {};
+      const old = s.project;
+      const base = (n: string) => n.replace(/\.[^.]+$/, '');
+      const own = /^(New project|新项目)( \(?\d+\)?)?$/.test(old.name) || (old.data && old.name === base(old.data.source)) ? { name: f.name.replace(/\.[^.]+$/, '').slice(0, 200) || s.project.name } : {};
       apply({ data: { source: f.name, columns }, omit: [], roles: guessRoles(columns, s.project.roles), ...own }, L('Import data', '导入数据'));
       go('data');
+      if (old.data) {
+        const names = new Set(columns.map((c) => c.name));
+        const lost = [old.roles.unit, old.roles.period, ...old.roles.inputs, ...old.roles.outputs, ...old.roles.bads, ...old.roles.env].filter((c) => c && !names.has(c)).length;
+        const gone = [lost ? L(`the roles of ${lost} columns that are not in the new file`, `${lost} 个新文件中没有的列的角色`) : '', old.omit.length ? L(`${old.omit.length} left-out rows`, `${old.omit.length} 行剔除记录`) : '', old.data.edits?.length ? L(`${old.data.edits.length} corrections`, `${old.data.edits.length} 处更正`) : ''].filter(Boolean);
+        toast(gone.length ? L(`Data replaced. Gone with the old data: ${gone.join(', ')}. Undo brings everything back.`, `数据已更换。随旧数据清除：${gone.join('、')}。可以撤销。`) : L('Data replaced. The roles were kept.', '数据已更换，角色保持不变。'));
+      }
     } catch (e) {
       toast(errText(e), 'error');
     }
@@ -206,7 +214,7 @@ function Loaded({ s, onClose }: { s: ProjectState; onClose: () => void }) {
 function guessRoles(columns: { name: string; values: (string | number | null)[] }[], old: Project['roles']): Project['roles'] {
   const has = (c: string | null) => c !== null && columns.some((x) => x.name === c);
   if (old.inputs.some(has) && old.outputs.some(has)) return old;
-  const text = columns.find((c) => c.values.some((v) => typeof v === 'string') && !/^(year|date|period|年|年份|时期)/i.test(c.name.trim()));
+  const text = columns.find((c) => c.values.filter((v) => typeof v === 'string').length > 0.5 * c.values.length && !/^(year|date|period|年|年份|时期)/i.test(c.name.trim()));
   const year = columns.find((c) => {
     const v = c.values.filter((x) => x !== null);
     const u = new Set(v);

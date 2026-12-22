@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server.browser';
 import type { Project } from '../../core/model.ts';
 import type { Efficiency, Productivity, UnitResult } from '../../core/analysis.ts';
-import { num } from '../../core/report.ts';
+import { indexName, num } from '../../core/report.ts';
 import { L } from './i18n.ts';
 import { Bars, COLORS, extent, LinePlot, Plot, poly } from './charts.tsx';
 
@@ -48,7 +48,7 @@ export function IndexTrend({ m, period }: { m: Productivity; period: string }) {
 }
 export function IndexBars({ m }: { m: Productivity }) {
   const l = m.byUnit.filter((x) => x.m !== null).sort((a, b) => b.m! - a.m!);
-  return <Bars label={L('Mean Malmquist index', '平均 Malmquist 指数')} max={Math.max(1.05, ...l.map((x) => x.m!))} line={1} bars={l.map((x) => ({ name: x.unit, v: x.m!, text: num(x.m), color: x.m! >= 1 ? EFF : '#d9a27c' }))} />;
+  return <Bars label={L('Mean index', '平均指数')} base={1} max={0} bars={l.map((x) => ({ name: x.unit, v: x.m!, text: num(x.m), color: x.m! >= 1 ? EFF : '#d9a27c' }))} />;
 }
 
 /** One input against one output with the best-practice frontier for these two alone. */
@@ -100,16 +100,16 @@ async function raster(el: ReactElement, scale = 3): Promise<{ data: string; w: n
   return { data: c.toDataURL('image/png').split(',')[1], w, h };
 }
 
-export async function reportFigures(p: Project, e: Efficiency, m: Productivity | null): Promise<{ title: string; data: string; w: number; h: number }[]> {
-  const out: { title: string; data: string; w: number; h: number }[] = [];
+export async function reportFigures(p: Project, e: Efficiency, m: Productivity | null): Promise<{ title: string; part: string; data: string; w: number; h: number }[]> {
+  const out: { title: string; part: string; data: string; w: number; h: number }[] = [];
   const last = e.summary[e.summary.length - 1].period;
   const list = e.results.filter((r) => r.period === last);
   const when = e.summary.length > 1 ? L(` in ${last}`, `（${last}）`) : '';
-  if (list.length <= 60) out.push({ title: L(`Efficiency scores${when}; dark bars are efficient`, `效率得分${when}；深色为有效单元`), ...(await raster(<ScoreBars list={list} />)) });
-  if (e.summary.length > 1) out.push({ title: L('Mean efficiency over time', '平均效率的变化'), ...(await raster(<Trend e={e} period={p.roles.period!} />)) });
+  if (list.length <= 60) out.push({ part: 'scores', title: L(`Efficiency scores${when}; dark bars are efficient`, `效率得分${when}；深色为有效单元`), ...(await raster(<ScoreBars list={list} />)) });
+  if (e.summary.length > 1) out.push({ part: 'scores', title: L('Mean efficiency over time', '平均效率的变化'), ...(await raster(<Trend e={e} period={p.roles.period!} />)) });
   if (m) {
-    out.push({ title: L('Productivity and its parts since the first period', '全要素生产率及其分解（累计）'), ...(await raster(<IndexTrend m={m} period={p.roles.period!} />)) });
-    if (m.byUnit.length <= 60) out.push({ title: L('Mean Malmquist index by unit; above 1: improvement', '各单元的平均 Malmquist 指数；大于 1 为提高'), ...(await raster(<IndexBars m={m} />)) });
+    out.push({ part: 'time', title: L('Productivity and its parts since the first period', '全要素生产率及其分解（累计）'), ...(await raster(<IndexTrend m={m} period={p.roles.period!} />)) });
+    if (m.byUnit.length <= 60) out.push({ part: 'time', title: L(`Mean ${indexName(p)} index by unit; above 1: improvement`, `各单元的平均 ${indexName(p)} 指数；大于 1 为提高`), ...(await raster(<IndexBars m={m} />)) });
   }
   return out;
 }

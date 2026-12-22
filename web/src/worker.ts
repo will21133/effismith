@@ -12,6 +12,7 @@ export const VARIANTS = (p: Project): Variant[] => {
     { measure: 'radial', orientation: 'out', rts: 'vrs', super: false },
     { measure: 'sbm', orientation: 'non', rts: 'vrs', super: false },
     { measure: 'sbm', orientation: 'non', rts: 'crs', super: false },
+    ...(p.roles.bads.length ? [{ measure: 'ddf' as const, orientation: 'out' as const, rts: 'crs' as const, super: false }] : []),
   ];
   return l.filter((v) => !(v.measure === o.measure && v.orientation === o.orientation && v.rts === o.rts && v.super === o.super));
 };

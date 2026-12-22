@@ -24,15 +24,19 @@ export function DataPage({ ctx }: { ctx: Ctx }) {
   /** Rows a warning is about: shown on their own, to be corrected or left out */
   const [only, setOnly] = useState<number[] | null>(null);
   const stats = useMemo(
-    () =>
-      (d?.columns ?? []).map((c) => {
-        const v = c.values.filter((x) => x !== null && x !== '');
+    () => {
+      const gone = new Set(p.omit.map((o) => o.row));
+      return (d?.columns ?? []).map((c) => {
+        const v = c.values.filter((x, i) => x !== null && x !== '' && !gone.has(i));
         const n = v.filter((x): x is number => typeof x === 'number');
-        const text = n.length < v.length;
+        // A stray word in a column of numbers is a slip to correct, not a column of text
+        const odd = c.values.flatMap((x, i) => (typeof x === 'string' && x !== '' && !gone.has(i) ? [i] : []));
+        const text = odd.length > 0.1 * v.length;
         const s = [...n].sort((a, b) => a - b);
-        return { name: c.name, text, missing: c.values.length - v.length, distinct: new Set(v.map(String)).size, example: String(v[0] ?? ''), min: s[0], mean: n.reduce((a, b) => a + b, 0) / (n.length || 1), max: s[s.length - 1] };
-      }),
-    [d],
+        return { name: c.name, text, odd: text ? [] : odd, missing: c.values.filter((x, i) => (x === null || x === '') && !gone.has(i)).length, distinct: new Set(v.map(String)).size, example: String(v[0] ?? ''), min: s[0], mean: n.reduce((a, b) => a + b, 0) / (n.length || 1), max: s[s.length - 1] };
+      });
+    },
+    [d, p.omit],
   );
   if (!d)
     return (
@@ -84,6 +88,11 @@ export function DataPage({ ctx }: { ctx: Ctx }) {
                 <tr key={s.name} className={CLS[role]}>
                   <td>
                     <b>{s.name}</b>
+                    {s.odd.length > 0 && (
+                      <button type="button" className="link small warn-link" onClick={() => setOnly(s.odd)}>
+                        {L(`${s.odd.length} cell${s.odd.length > 1 ? 's' : ''} with text: show`, `${s.odd.length} 个单元格是文字：查看`)}
+                      </button>
+                    )}
                   </td>
                   <td>
                     <Select<Role>
@@ -163,7 +172,7 @@ function Rows({ ctx, only, setOnly }: { ctx: Ctx; only: number[] | null; setOnly
   const omit = new Map(p.omit.map((o) => [o.row, o]));
   const edits = new Map((d.edits ?? []).map((e) => [`${e.row}|${e.column}`, e]));
   const save = (l: Project['omit']) => apply({ omit: [...l].sort((a, b) => a.row - b.row) }, L('Leave out rows', '剔除行'));
-  const numeric = new Map(d.columns.map((c) => [c.name, typeof c.values.find((v) => v !== null && v !== '') === 'number']));
+  const numeric = new Map(d.columns.map((c) => [c.name, c.values.filter((v) => typeof v === 'number').length > c.values.filter((v) => typeof v === 'string' && v !== '').length]));
   const change = (row: number, column: string, text: string) => {
     setCell(null);
     const t = text.trim();
@@ -205,7 +214,7 @@ function Rows({ ctx, only, setOnly }: { ctx: Ctx; only: number[] | null; setOnly
       </header>
       {at !== null && (
         <>
-          <p className="muted small">{L('Click a value to correct it. Your file stays as it is; the report says what was changed.', '点击数值即可更正。原文件不会改动，报告会写明改了什么。')}</p>
+          <p className="muted small">{L('Click a value to correct it. Your file stays as it is; the report says what was changed. Row 1 is the first row below the column names, so it is row 2 in Excel.', '点击数值即可更正。原文件不会改动，报告会写明改了什么。第 1 行指列名下面的第一行，即 Excel 中的第 2 行。')}</p>
           <div className="table-wrap rows-view">
             <table className="table">
               <thead>

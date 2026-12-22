@@ -164,15 +164,17 @@ export function columnsOf(rows: string[][], english = false): Column[] {
     for (let k = 2; used.has(name); k++) name = `${head[j] || `V${j + 1}`}_${k}`;
     used.add(name);
     const filled = cells.filter((c) => !MISSING.has(c.trim().toLowerCase()));
-    const comma = commaMeans(filled, english);
+    const comma = commaMeans(filled.filter((c) => /^[\s\d.,+\-eE]+$/.test(c)), english);
     const plain = (c: string) => (comma === 'decimal' ? c.replace(',', '.') : comma === 'thousands' ? c.replace(/,/g, '') : c);
     const nums = filled.map((c) => toNumber(plain(c)));
-    const numeric = nums.every((v) => v !== null);
+    // A stray word in a column of numbers does not turn all of them into text: it stays where it is, to be corrected
+    const odd = nums.filter((v) => v === null).length;
+    const numeric = odd === 0 || (filled.length - odd >= 5 && odd <= 0.1 * filled.length);
     out.push({
       name,
       values: cells.map((c) => {
         if (MISSING.has(c.trim().toLowerCase())) return null;
-        return numeric ? toNumber(plain(c)) : c.trim();
+        return numeric ? (toNumber(plain(c)) ?? c.trim()) : c.trim();
       }),
     });
   }

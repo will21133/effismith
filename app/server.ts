@@ -221,7 +221,7 @@ export function makeServer(store: Store, port: number) {
       (m, b) => {
         const kind = String(b.kind) as ExportKind;
         if (!EXPORT_KINDS.includes(kind)) throw new UserError('Unknown export.', '未知的导出类型。');
-        const figures = Array.isArray(b.figures) ? b.figures.slice(0, 20).map((f: any) => ({ title: String(f.title ?? '').slice(0, 300), data: b64(f.data, 'image'), w: Number(f.w) || 600, h: Number(f.h) || 450 })) : [];
+        const figures = Array.isArray(b.figures) ? b.figures.slice(0, 20).map((f: any) => ({ title: String(f.title ?? '').slice(0, 300), part: f.part === 'time' ? 'time' : 'scores', data: b64(f.data, 'image'), w: Number(f.w) || 600, h: Number(f.h) || 450 })) : [];
         const r = makeExport(store.read(m[1]), kind, { lang: lang(b), figures });
         return saveFile(r.fileName, r.data);
       },

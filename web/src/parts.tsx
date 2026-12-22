@@ -14,7 +14,7 @@ export const copyText = (s: string) =>
 export function TableView({ x, cls, onRow }: { x: Table; cls?: (row: string[], j: number) => string; onRow?: (row: string[]) => void }) {
   // Tab-separated, so it pastes into Word and Excel as a table
   const tsv = [x.title, ...x.rows.map((r) => r.join('\t'))].join('\n');
-  const nums = x.rows[0].map((_, j) => j > 0 && x.rows.slice(1).filter((r) => r[j]).every((r) => /^[−<>.\d[\s–]/.test(r[j])));
+  const nums = x.rows[0].map((_, j) => j > 0 && x.rows.slice(1).filter((r) => r[j]).every((r) => /^[−+<>.\d[\s–]/.test(r[j])));
   return (
     <section className="result-table">
       <header>

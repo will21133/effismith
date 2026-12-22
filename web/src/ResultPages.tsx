@@ -2,10 +2,10 @@
 import { useMemo, useState } from 'react';
 import { Download } from 'lucide-react';
 import type { Options } from '../../core/model.ts';
-import { isEfficient, type UnitResult } from '../../core/analysis.ts';
-import { explainTable, modelName, num, productivityTables, reportText, rtsName, scoreTable, sig, summaryTable, threeStageTables } from '../../core/report.ts';
+import { isEfficient, type ThreeStage, type UnitResult } from '../../core/analysis.ts';
+import { explainTable, indexName, modelName, num, productivityTables, reportText, rtsName, scoreTable, sig, summaryTable, threeStageTables } from '../../core/report.ts';
 import { errText, getLang, L } from './i18n.ts';
-import { Check, Segmented, Select } from './ui.tsx';
+import { Check, Segmented, Select, toast } from './ui.tsx';
 import type { Ctx } from './Workspace.tsx';
 import { useResult, type Computed } from './compute.ts';
 import { Figure } from './charts.tsx';
@@ -13,43 +13,80 @@ import * as G from './figures.tsx';
 import { Notes, TableView, TextBlock } from './parts.tsx';
 
 /** The model in one line of controls, shared by all result pages. */
-export function ModelBar({ ctx, three }: { ctx: Ctx; three?: boolean }) {
+/** `three`: the direction and measure are fixed. `time`: only what the index depends on. */
+export function ModelBar({ ctx, three, time }: { ctx: Ctx; three?: boolean; time?: boolean }) {
+  const [help, setHelp] = useState(false);
   const { p, apply } = ctx;
   const o = p.options;
   const set = (x: Partial<Options>) => apply({ options: x }, L('Model', '模型'));
   const panel = !!p.roles.period;
+  const measure = (m: Options['measure']) => {
+    const orientation = m === 'sbm' ? 'non' : m === 'ddf' ? 'out' : o.orientation === 'non' ? 'in' : o.orientation;
+    set({ measure: m, orientation });
+    if (orientation !== o.orientation) toast(m === 'sbm' ? L('Direction set to “Both”, the usual choice for SBM.', '导向已设为“非导向”，这是 SBM 的常用设定。') : L('The direction was changed to fit the model.', '导向已随模型调整。'));
+  };
   return (
+    <>
     <div className="model-bar2">
       {!three && (
         <label className="inline-field" title={L('Proportional: all inputs shrink by the same share (CCR, BCC). Slacks-based: looks at every indicator separately and handles undesirable outputs.', '径向：所有投入按同一比例缩减（CCR、BCC）。SBM：逐个指标考虑松弛，可处理非期望产出。')}>
           {L('Model', '模型')}
-          <Select<Options['measure']> value={o.measure} options={[{ value: 'radial', label: L('Proportional (CCR / BCC)', '径向（CCR / BCC）') }, { value: 'sbm', label: L('Slacks-based (SBM)', '基于松弛（SBM）') }]} onChange={(measure) => set({ measure, orientation: measure === 'sbm' ? 'non' : o.orientation === 'non' ? 'in' : o.orientation })} />
+          <Select<Options['measure']> value={o.measure} options={[{ value: 'radial', label: L('Proportional (CCR / BCC)', '径向（CCR / BCC）') }, { value: 'sbm', label: L('Slacks-based (SBM)', '基于松弛（SBM）') }, { value: 'ddf', label: L('Directional distance (DDF)', '方向距离函数（DDF）') }]} onChange={measure} />
         </label>
       )}
       {!three && (
         <label className="inline-field" title={L('Input: how much less could be used for the same results. Output: how much more could be achieved with the same resources.', '投入导向：同样的产出最少需要多少投入。产出导向：同样的投入最多能有多少产出。')}>
           {L('Direction', '导向')}
-          <Select<Options['orientation']> value={o.orientation} options={[{ value: 'in', label: L('Reduce inputs', '投入导向') }, { value: 'out', label: L('Raise outputs', '产出导向') }, ...(o.measure === 'sbm' ? [{ value: 'non' as const, label: L('Both', '非导向') }] : [])]} onChange={(orientation) => set({ orientation })} />
+          <Select<Options['orientation']> value={o.orientation} options={o.measure === 'ddf' ? [{ value: 'out', label: p.roles.bads.length ? L('Outputs up, undesirable down', '增产出、减非期望产出') : L('Raise outputs', '产出导向') }, { value: 'non', label: L('Inputs down as well', '同时减少投入') }] : [{ value: 'in', label: L('Reduce inputs', '投入导向') }, { value: 'out', label: L('Raise outputs', '产出导向') }, ...(o.measure === 'sbm' ? [{ value: 'non' as const, label: L('Both', '非导向') }] : [])]} onChange={(orientation) => set({ orientation })} />
         </label>
       )}
-      <label className="inline-field" title={L('Variable: units are compared with others of similar size. Constant: size is no excuse.', '可变：只与规模相近的单元比较。不变：不考虑规模差异。')}>
+      {!time && <label className="inline-field" title={L('Variable: units are compared with others of similar size. Constant: size is no excuse.', '可变：只与规模相近的单元比较。不变：不考虑规模差异。')}>
         {L('Returns to scale', '规模报酬')}
         <Select<Options['rts']> value={o.rts} options={[{ value: 'vrs', label: L('Variable (BCC)', '可变（BCC）') }, { value: 'crs', label: L('Constant (CCR)', '不变（CCR）') }, { value: 'nirs', label: L('Non-increasing', '非递增') }, { value: 'ndrs', label: L('Non-decreasing', '非递减') }]} onChange={(rts) => set({ rts })} />
-      </label>
-      {!three && <Check checked={o.super} onChange={(v) => set({ super: v })} label={L('Super-efficiency', '超效率')} />}
-      {panel && (
-        <label className="inline-field">
+      </label>}
+      {!three && !time && <Check checked={o.super} onChange={(v) => set({ super: v })} label={L('Super-efficiency', '超效率')} />}
+      {panel && !time && (
+        <label className="inline-field" title={L('One for each period: scores compare units of the same year. One for all: scores can be compared over the years.', '每个时期一个：得分只在同一年内可比。所有时期共用：不同年份的得分也可比较。')}>
           {L('Frontier', '前沿面')}
           <Select<Options['frontier']> value={o.frontier} options={[{ value: 'period', label: L('one for each period', '每个时期一个') }, { value: 'pooled', label: L('one for all periods', '所有时期共用') }]} onChange={(frontier) => set({ frontier })} />
         </label>
       )}
-      {!three && o.measure === 'radial' && (
+      {!three && !time && o.measure === 'radial' && (
         <label className="inline-field" title={L('How sure are the scores? Corrects their optimistic bias and gives intervals (Simar and Wilson, 1998).', '得分有多可靠？校正偏高的估计并给出区间（Simar 和 Wilson，1998）。')}>
           {L('Bootstrap', '自助法')}
           <Select value={String(o.bootstrap)} options={[0, 200, 1000, 2000].map((n) => ({ value: String(n), label: n ? L(`${n} samples`, `${n} 次`) : L('off', '关') }))} onChange={(v) => set({ bootstrap: Number(v) })} />
         </label>
       )}
+      <button type="button" className="link small" aria-expanded={help} onClick={() => setHelp(!help)}>
+        {help ? L('Close the help', '收起说明') : L('What to choose?', '怎么选？')}
+      </button>
     </div>
+    {help && <ModelHelp bads={p.roles.bads.length > 0} three={three} time={time} panel={panel} />}
+    </>
+  );
+}
+
+function ModelHelp({ bads, three, time, panel }: { bads: boolean; three?: boolean; time?: boolean; panel: boolean }) {
+  const rows: [string, string][] = [
+    ...(three
+      ? []
+      : ([
+          [L('Model', '模型'), L(`Proportional (CCR, BCC) is the classic: one share by which all inputs shrink or all outputs grow. Slacks-based (SBM) looks at every indicator and is stricter. Directional distance (DDF) raises outputs and cuts undesirable outputs together; its index over time is the Malmquist–Luenberger index.${bads ? ' You have undesirable outputs: SBM or DDF treat them as what they are, the proportional model only as inputs.' : ''}`, `径向（CCR、BCC）最经典：所有投入按同一比例缩减，或所有产出按同一比例增加。SBM 逐个指标考察松弛，更严格。方向距离函数（DDF）让产出增加、非期望产出同时减少，对应的动态指数是 Malmquist–Luenberger 指数。${bads ? '你的数据有非期望产出：SBM 和 DDF 能直接处理，径向模型只能把它当作投入。' : ''}`)],
+          [L('Direction', '导向'), L('Reduce inputs when results are given and resources can be changed (public services, banks). Raise outputs when resources are fixed for now (regions, farms, schools).', '产出既定、投入可以调整时选投入导向（公共服务、银行）；投入短期内固定时选产出导向（地区、农场、学校）。')],
+        ] as [string, string][])),
+    ...(time ? [] : ([[L('Returns to scale', '规模报酬'), L('Variable when units differ in size and small ones should not be blamed for it; the usual start. Constant for the long run, or when all could reach the best size. The page shows both in any case, and their ratio, scale efficiency.', '单元规模差别大、不想因规模小而受罚时选可变，一般先用这个。考察长期、或认为都能达到最佳规模时选不变。页面总会同时给出两者及其比值，即规模效率。')]] as [string, string][])),
+    ...(three || time ? [] : ([[L('Super-efficiency', '超效率'), L('Lets efficient units score above 1, so that they can be ranked. Not for the regression on circumstances in most papers.', '让有效单元的得分可以超过 1，便于给它们排名。多数论文做影响因素回归时不用它。')], [L('Bootstrap', '自助法'), L('Shows how sure the scores are. Worth it with few units.', '显示得分有多可靠，单元较少时尤其值得做。')]] as [string, string][])),
+    ...(panel && !time ? ([[L('Frontier', '前沿面'), L('One for each period: scores compare units of the same year. One for all periods: scores can be compared over the years, but progress of the best counts against earlier years.', '每个时期一个：得分只在同一年内可比。所有时期共用：不同年份也可比较，但最佳实践的进步会使早期得分偏低。')]] as [string, string][]) : []),
+  ];
+  return (
+    <dl className="model-help">
+      {rows.map(([a, b]) => (
+        <div key={a}>
+          <dt>{a}</dt>
+          <dd>{b}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 
@@ -193,7 +230,7 @@ function Compare({ ctx }: { ctx: Ctx }) {
             <TableView
               x={{
                 title: L('Units whose rank changes most', '排名变化最大的单元'),
-                rows: [[p.roles.unit ?? L('Unit', '单元'), ...(many ? [p.roles.period!] : []), ...c.models.map((m, i) => `${i ? '' : '★ '}${m.p.options.measure === 'sbm' ? 'SBM' : m.p.options.rts === 'crs' ? 'CCR' : 'BCC'} ${{ in: L('in', '投入'), out: L('out', '产出'), non: '' }[m.p.options.orientation]} ${m.p.options.measure === 'sbm' ? m.p.options.rts.toUpperCase() : ''}`.trim())], ...c.rows.slice(0, 8).map((x) => [x.unit, ...(many ? [x.period] : []), ...x.rank.map(String)])],
+                rows: [[p.roles.unit ?? L('Unit', '单元'), ...(many ? [p.roles.period!] : []), ...c.models.map((m, i) => `${i ? '' : '★ '}${m.p.options.measure === 'sbm' ? 'SBM' : m.p.options.measure === 'ddf' ? 'DDF' : m.p.options.rts === 'crs' ? 'CCR' : 'BCC'} ${{ in: L('in', '投入'), out: L('out', '产出'), non: '' }[m.p.options.orientation]} ${m.p.options.measure !== 'radial' ? m.p.options.rts.toUpperCase() : ''}`.trim())], ...c.rows.slice(0, 8).map((x) => [x.unit, ...(many ? [x.period] : []), ...x.rank.map(String)])],
                 note: L(`Ranks${many ? ' within the period' : ''}; ★ your model.`, `表中为${many ? '同一时期内的' : ''}排名；★ 为所选模型。`),
               }}
             />
@@ -275,9 +312,12 @@ const plain = (v: number) => (/\./.test(sig(v, 5)) ? sig(v, 5).replace(/0+$/, ''
 function UnitCard({ ctx, r }: { ctx: Ctx; r: UnitResult }) {
   const { p, setUnit } = ctx;
   const val = (c: string) => p.data!.columns.find((x) => x.name === c)!.values[r.row] as number;
-  const rows = [...p.roles.inputs.map((c, i) => ({ c, role: L('input', '投入'), t: r.score.target.x[i] })), ...p.roles.outputs.map((c, i) => ({ c, role: L('output', '产出'), t: r.score.target.y[i] })), ...p.roles.bads.map((c, i) => ({ c, role: L('undesirable', '非期望'), t: r.score.target.b[i] }))];
+  const rows = [...p.roles.inputs.map((c, i) => ({ c, role: L('input', '投入'), t: r.score.target.x[i], s: -r.score.slack.x[i] })), ...p.roles.outputs.map((c, i) => ({ c, role: L('output', '产出'), t: r.score.target.y[i], s: r.score.slack.y[i] })), ...p.roles.bads.map((c, i) => ({ c, role: L('undesirable', '非期望'), t: r.score.target.b[i], s: -r.score.slack.b[i] }))];
   const peers = r.peers.filter((q) => q.unit !== r.unit || q.period !== r.period);
   const eff = isEfficient(r);
+  // As in DEAP: the part every indicator shares, and what remains on top
+  const split = p.options.measure !== 'sbm' && !eff && r.eff !== null && rows.some((x) => Math.abs(x.s) > 1e-6 * Math.max(1, Math.abs(val(x.c))));
+  const pct = (d: number) => (Math.abs(d) < 0.05 ? '–' : `${d > 0 ? '+' : '−'}${Math.abs(d).toFixed(1)}%`);
   const big = eff ? null : rows.map((x) => ({ ...x, d: val(x.c) ? (x.t - val(x.c)) / val(x.c) : 0 })).sort((a, b) => Math.abs(b.d) - Math.abs(a.d))[0];
   return (
     <>
@@ -309,7 +349,7 @@ function UnitCard({ ctx, r }: { ctx: Ctx; r: UnitResult }) {
           ? L('This unit has no score in this model.', '这个单元在当前模型下没有得分。')
           : eff
             ? L(`No other unit does better on all counts${r.used ? `; it is a reference for ${r.used} other${r.used > 1 ? 's' : ''}` : ''}. That does not mean nothing can be improved.`, `没有其他单元在所有方面都做得更好${r.used ? `；它是 ${r.used} 个单元的参考对象` : ''}。这不代表没有改进余地。`)
-            : L(`Others show that the same could be done better${big && Math.abs(big.d) > 0.0005 ? `; the largest gap is in ${big.c} (${big.d > 0 ? '+' : '−'}${Math.abs(big.d * 100).toFixed(1)}%)` : ''}.`, `其他单元表明还可以做得更好${big && Math.abs(big.d) > 0.0005 ? `；差距最大的是${big.c}（${big.d > 0 ? '+' : '−'}${Math.abs(big.d * 100).toFixed(1)}%）` : ''}。`)}{' '}
+            : L(`Units doing comparable work ${p.options.orientation === 'out' ? 'get more out of no more input' : p.options.orientation === 'in' ? 'get the same results with less' : 'use less and achieve more'}${big && Math.abs(big.d) > 0.0005 ? `; the largest gap is in ${big.c} (${big.d > 0 ? '+' : '−'}${Math.abs(big.d * 100).toFixed(1)}%)` : ''}.`, `情况相近的单元${p.options.orientation === 'out' ? '用不多于它的投入得到了更多产出' : p.options.orientation === 'in' ? '用更少的投入得到了同样的产出' : '投入更少、产出更多'}${big && Math.abs(big.d) > 0.0005 ? `；差距最大的是${big.c}（${big.d > 0 ? '+' : '−'}${Math.abs(big.d * 100).toFixed(1)}%）` : ''}。`)}{' '}
         {!eff && r.rts === 'increasing' && L('It is too small for its best scale.', '它的规模偏小。')}
         {!eff && r.rts === 'decreasing' && L('It is larger than its best scale.', '它的规模偏大。')}
       </p>
@@ -317,7 +357,8 @@ function UnitCard({ ctx, r }: { ctx: Ctx; r: UnitResult }) {
         <TableView
           x={{
             title: L('Present values and targets', '现值与目标值'),
-            rows: [[L('Indicator', '指标'), L('Role', '角色'), L('Now', '现值'), L('Target', '目标值'), L('Change', '变化')], ...rows.map((x) => { const a = val(x.c); const d = a ? (100 * (x.t - a)) / a : 0; return [x.c, x.role, plain(a), plain(x.t), Math.abs(d) < 0.05 ? '–' : `${d > 0 ? '+' : '−'}${Math.abs(d).toFixed(1)}%`]; })],
+            rows: [[L('Indicator', '指标'), L('Role', '角色'), L('Now', '现值'), L('Target', '目标值'), L('Change', '变化'), ...(split ? [L('proportional', '其中：同比例部分'), L('slack', '松弛部分')] : [])], ...rows.map((x) => { const a = val(x.c); const k = a ? 100 / a : 0; return [x.c, x.role, plain(a), plain(x.t), pct(k * (x.t - a)), ...(split ? [pct(k * (x.t - a - x.s)), pct(k * x.s)] : [])]; })],
+            note: split ? L('Proportional: the share by which all these indicators move together. Slack: what this one could improve on top of that.', '同比例部分：各指标按同一比例变动；松弛部分：该指标还能额外改进的量。') : undefined,
           }}
         />
       )}
@@ -357,10 +398,10 @@ export function TimePage({ ctx }: { ctx: Ctx }) {
   const m = r.value;
   return (
     <div className="page">
-      <ModelBar ctx={ctx} />
+      <ModelBar ctx={ctx} time />
       <div className="query-bar">
-        <h2 style={{ margin: 0 }}>{L('Malmquist productivity index', 'Malmquist 生产率指数')}</h2>
-        {p.options.measure === 'radial' && (
+        <h2 style={{ margin: 0 }}>{L(`${indexName(p)} productivity index`, `${indexName(p)} 生产率指数`)}</h2>
+        {p.options.measure !== 'sbm' && (
           <span className="seg-wrap" style={{ width: 330 }}>
             <Segmented<Options['index']> value={p.options.index} options={[{ value: 'adjacent', label: L('Neighbouring periods', '相邻时期') }, { value: 'global', label: L('Global frontier', '全局前沿') }]} onChange={(index) => apply({ options: { index } }, L('Index', '指数'))} />
           </span>
@@ -440,14 +481,34 @@ export function EnvPage({ ctx }: { ctx: Ctx }) {
           {b.value && (
             <>
               <Notes list={b.value.notes} />
-              {threeStageTables(p, b.value, lang).map((x) => (
-                <TableView key={x.title} x={x} />
-              ))}
+              <StageTables p={p} s={b.value} />
             </>
           )}
         </>
       )}
     </div>
+  );
+}
+
+/** The table of all units can be long: one period at a time. */
+function StageTables({ p, s }: { p: Ctx['p']; s: ThreeStage }) {
+  const [per, setPer] = useState('');
+  const tables = threeStageTables(p, s, getLang());
+  const periods = [...new Set(s.after.map((x) => x.period))].sort((a, b) => Number(a) - Number(b) || a.localeCompare(b));
+  const now = periods.includes(per) ? per : periods[periods.length - 1];
+  const long = tables[tables.length - 1];
+  return (
+    <>
+      {tables.slice(0, -1).map((x) => (
+        <TableView key={x.title} x={x} />
+      ))}
+      {periods.length > 1 && (
+        <div className="query-bar" style={{ marginTop: 16 }}>
+          <Periods list={periods} value={now} onChange={setPer} />
+        </div>
+      )}
+      <TableView x={periods.length > 1 ? { ...long, rows: [long.rows[0], ...long.rows.slice(1).filter((r) => r[1] === now)] } : long} />
+    </>
   );
 }
 
