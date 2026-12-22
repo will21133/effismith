@@ -107,3 +107,16 @@ test('mistakes are explained', async () => {
   assert.match((await call('import_data', { project: 'M', path: 'x.csv' })).text, /absolute path/);
   assert.match((await call('get_project', { project: 'nope' })).text, /No project “nope”/);
 });
+
+test('a value in the wrong unit is pointed out', async () => {
+  const p = exampleProject('en');
+  const c = p.data!.columns;
+  const f = join(dir, 'odd.csv');
+  writeFileSync(f, c.map((x) => x.name).join(',') + '\n' + c[0].values.map((_, i) => c.map((x) => (x.name === 'Fuel' && i === 30 ? (x.values[i] as number) * 1000 : x.values[i])).join(',')).join('\n'));
+  await call('create_project', { name: 'Odd' });
+  await call('import_data', { project: 'Odd', path: f });
+  await call('set_roles', { project: 'Odd', unit: 'Company', period: 'Year', inputs: ['Drivers', 'Fuel'], outputs: ['Passengers'] });
+  const r = await call('check_data', { project: 'Odd' });
+  assert.equal(r.data.findings.length, 1);
+  assert.match(r.data.findings[0], /Fuel = \d+ \(Iris Buses 2022, row 31\)/);
+});

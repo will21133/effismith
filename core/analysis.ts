@@ -77,6 +77,25 @@ export function prepare(p: Project): Prepared {
   const twice = [...seen].filter(([, c]) => c > 1).map(([k]) => k.split('\u0000')[1]);
   if (twice.length) notes.push({ level: 'warn', code: 'twice', en: `${list([...new Set(twice)])} ${twice.length > 1 ? 'appear' : 'appears'} more than once${times ? ' in the same period' : ''}.${times ? '' : ' If the rows are years, choose the period column.'}`, zh: `${list([...new Set(twice)])} ${times ? '在同一时期' : ''}出现了不止一次。${times ? '' : '如果各行是不同年份，请指定时期列。'}` });
   if (dropped.length) notes.push({ level: 'warn', code: 'dropped', en: `${dropped.length} row${dropped.length > 1 ? 's were' : ' was'} left out because a number is missing (row ${list(dropped.map((i) => String(i + 1)))}).`, zh: `有 ${dropped.length} 行因缺少数值未使用（第 ${list(dropped.map((i) => String(i + 1)))} 行）。` });
+  // A value in the wrong unit or with a slipped decimal point moves the whole frontier
+  const mid = (v: number[]) => { const s = [...v].sort((a, b) => a - b); return s.length % 2 ? s[s.length >> 1] : (s[(s.length >> 1) - 1] + s[s.length >> 1]) / 2; };
+  const odd: string[] = [];
+  used.forEach((c, k) => {
+    const at = (r: Row) => [...r.q.x, ...r.q.y, ...r.q.b][k];
+    const logs = rows.filter((r) => at(r) > 0).map((r) => Math.log(at(r)));
+    if (logs.length < 6) return;
+    const m0 = mid(logs);
+    const spread = 1.4826 * mid(logs.map((v) => Math.abs(v - m0)));
+    for (const r of rows) {
+      const v = at(r);
+      if (!(v > 0)) continue;
+      const same = rows.filter((q) => q.unit === r.unit && q !== r && at(q) > 0).map((q) => Math.log(at(q)));
+      // Against its own other years when there are some, else against the other units
+      const far = same.length >= 2 ? Math.abs(Math.log(v) - mid(same)) > Math.log(8) : Math.abs(Math.log(v) - m0) > Math.max(6 * spread, Math.log(20));
+      if (far) odd.push(`${c} = ${v} (${r.unit}${r.period ? ` ${r.period}` : ''}, ${'row'} ${r.row + 1})`);
+    }
+  });
+  if (odd.length) notes.push({ level: 'warn', code: 'odd', en: `Far from what the other values suggest: ${list(odd, 5)}. A slipped decimal point or another unit? One wrong value can change the scores of many units.`, zh: `与其他数值相差悬殊：${list(odd, 5).replace(/, row /g, '，第 ').replace(/(第 \d+)\)/g, '$1 行)')}。是小数点或单位弄错了吗？一个错误的数值会影响很多单元的得分。` });
   const per = p.options.frontier === 'pooled' ? rows.length : Math.min(...periods.map((t) => rows.filter((r) => r.period === t).length));
   const m = roles.inputs.length;
   const s = roles.outputs.length + roles.bads.length;
