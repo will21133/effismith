@@ -6,6 +6,8 @@ import * as D from '../core/dea.ts';
 import * as S from '../core/stats.ts';
 import { solveLP } from '../core/lp.ts';
 import { rng } from '../core/random.ts';
+import { exampleProject } from '../core/example.ts';
+import { explain } from '../core/analysis.ts';
 import { columnsOf, parseDelimited } from '../app/importers.ts';
 
 const file = (f: string) => readFileSync(new URL(`./fixtures/${f}`, import.meta.url), 'utf8');
@@ -148,4 +150,17 @@ test('bootstrap: bias-corrected scores close to R, below the scores, inside thei
   });
   assert.ok(d < 0.015, `mean difference ${d}`);
   assert.deepEqual(S.bootstrap(u, { measure: 'radial', orientation: 'in', rts: 'vrs' }, 60, 7), S.bootstrap(u, { measure: 'radial', orientation: 'in', rts: 'vrs' }, 60, 7));
+});
+
+test('truncated regression as maximised in R; bootstrap errors are of the right size', () => {
+  const p = exampleProject('en');
+  p.options.second = 'truncated';
+  const t = explain(p).truncated!;
+  assert.equal(t.used, 57);
+  near(t.logLik, 66.19926, 'log likelihood', 1e-6);
+  near(t.sigma, 0.0870195, 'sigma', 1e-5);
+  near(t.coef[0].est, 0.896151, 'coefficient 0', 1e-5);
+  near(t.coef[1].est, -0.0007154293, 'coefficient 1', 1e-6);
+  near(t.coef[2].est, -0.002114321, 'coefficient 2', 1e-6);
+  assert.ok(t.coef.every((c) => c.lo < c.est && c.est < c.hi && c.se! > 0));
 });

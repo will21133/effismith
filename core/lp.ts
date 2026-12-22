@@ -13,11 +13,13 @@ export interface LPResult {
   x: Float64Array;
   /** Shadow prices of the rows */
   y: Float64Array;
+  /** Columns of the final basis, to start a similar programme from */
+  basis?: number[];
 }
 
 const EPS = 1e-9;
 
-export function solveLP(lp: LP): LPResult {
+export function solveLP(lp: LP, start?: number[]): LPResult {
   const m = lp.b.length;
   const n = lp.cols.length;
   // Rows scaled to a comparable size and to b ≥ 0
@@ -58,7 +60,7 @@ export function solveLP(lp: LP): LPResult {
     for (let k = 0; k < m; k++) {
       let p = k;
       for (let i = k + 1; i < m; i++) if (Math.abs(M[i][k]) > Math.abs(M[p][k])) p = i;
-      if (Math.abs(M[p][k]) < 1e-13) return;
+      if (Math.abs(M[p][k]) < 1e-13) return false;
       [M[k], M[p]] = [M[p], M[k]];
       const d = M[k][k];
       for (let q = k; q < 2 * m; q++) M[k][q] /= d;
@@ -74,6 +76,7 @@ export function solveLP(lp: LP): LPResult {
       for (let k = 0; k < m; k++) s += inv[i][k] * b[k];
       return Math.abs(s) < 1e-13 ? 0 : s;
     });
+    return true;
   };
 
   const run = (cost: (j: number) => number, tol: number): 'optimal' | 'unbounded' => {
@@ -140,10 +143,25 @@ export function solveLP(lp: LP): LPResult {
   };
 
   let phase = 1;
-  run((j) => (j >= n ? 1 : 0), 1e-9);
-  refactor();
   let bad = 0;
-  basis.forEach((j, i) => j >= n && (bad += Math.abs(xb[i])));
+  // A start from the solution of a similar programme skips the first phase, if it is feasible here too
+  let warm = false;
+  if (start?.length === m && start.every((j) => j >= 0 && j < n)) {
+    start.forEach((j, i) => ((isBasic[basis[i]] = 0), (basis[i] = j)));
+    basis.forEach((j) => (isBasic[j] = 1));
+    warm = refactor() && xb.every((v) => v >= -1e-12);
+    if (!warm) {
+      isBasic.fill(0);
+      basis.forEach((_, i) => ((basis[i] = n + i), (isBasic[n + i] = 1)));
+      inv = Array.from({ length: m }, (_, i) => Float64Array.from({ length: m }, (_2, j) => (i === j ? 1 : 0)));
+      xb = Float64Array.from(b);
+    }
+  }
+  if (!warm) {
+    run((j) => (j >= n ? 1 : 0), 1e-9);
+    refactor();
+    basis.forEach((j, i) => j >= n && (bad += Math.abs(xb[i])));
+  }
   const none = { value: NaN, x: new Float64Array(n), y: new Float64Array(m) };
   if (bad > 1e-7) return { status: 'infeasible', ...none };
   phase = 2;
@@ -159,5 +177,5 @@ export function solveLP(lp: LP): LPResult {
   for (let k = 0; k < m; k++) y[k] *= scale[k];
   let value = 0;
   for (let j = 0; j < n; j++) value += lp.c[j] * x[j];
-  return { status: 'optimal', value, x, y };
+  return { status: 'optimal', value, x, y, basis };
 }

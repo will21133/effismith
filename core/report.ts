@@ -8,6 +8,8 @@ export interface Table {
   title: string;
   rows: string[][];
   note?: string;
+  /** The same with full precision and one number per cell, for Excel */
+  data?: (string | number | null)[][];
   /** Short name for an Excel sheet */
   sheet?: string;
 }
@@ -32,8 +34,8 @@ export function modelName(p: Project, lang: Lang): string {
   const rts = { crs: zh ? '规模报酬不变' : 'constant returns to scale', vrs: zh ? '规模报酬可变' : 'variable returns to scale', nirs: zh ? '规模报酬非递增' : 'non-increasing returns to scale', ndrs: zh ? '规模报酬非递减' : 'non-decreasing returns to scale' }[o.rts];
   const ori = { in: zh ? '投入导向' : 'input-oriented', out: zh ? '产出导向' : 'output-oriented', non: zh ? '非导向' : 'non-oriented' }[o.orientation];
   const base = o.measure === 'sbm' ? 'SBM' : o.rts === 'crs' ? 'CCR' : o.rts === 'vrs' ? 'BCC' : zh ? '径向 DEA' : 'radial DEA';
-  const bad = o.measure === 'sbm' && p.roles.bads.length ? (zh ? '含非期望产出的' : ' with undesirable outputs') : '';
-  return zh ? `${ori}${o.super ? '超效率' : ''}${bad}${base} 模型（${rts}）` : `${ori} ${o.super ? 'super-efficiency ' : ''}${base} model${bad} (${rts})`;
+  const bad = o.measure === 'sbm' && p.roles.bads.length ? (zh ? '考虑非期望产出的' : ' with undesirable outputs') : '';
+  return zh ? `${bad}${ori}${o.super ? '超效率' : ''} ${base} 模型（${rts}）` : `${ori} ${o.super ? 'super-efficiency ' : ''}${base} model${bad} (${rts})`;
 }
 const RTS = { constant: ['constant', '不变'], increasing: ['increasing', '递增'], decreasing: ['decreasing', '递减'] } as const;
 export const rtsName = (r: UnitResult['rts'], lang: Lang) => (r ? RTS[r][lang === 'zh' ? 1 : 0] : '–');
@@ -48,10 +50,11 @@ export function scoreTable(p: Project, e: Efficiency, lang: Lang): Table {
     title: zh ? '效率得分' : 'Efficiency scores',
     sheet: zh ? '效率得分' : 'Scores',
     rows: [
-      [unit, ...(many ? [p.roles.period!] : []), zh ? '得分' : 'Score', zh ? '排名' : 'Rank', zh ? '综合效率（CRS）' : 'Technical (CRS)', zh ? '纯技术效率（VRS）' : 'Pure technical (VRS)', zh ? '规模效率' : 'Scale', zh ? '规模报酬' : 'Returns to scale', zh ? '被参考次数' : 'Reference for', ...(boot ? [zh ? '偏差校正得分' : 'Bias-corrected', '95% CI'] : [])],
+      [unit, ...(many ? [p.roles.period!] : []), zh ? '得分' : 'Score', zh ? '排名' : 'Rank', zh ? '综合技术效率（CRS）' : 'Technical (CRS)', zh ? '纯技术效率（VRS）' : 'Pure technical (VRS)', zh ? '规模效率' : 'Scale', zh ? '规模报酬' : 'Returns to scale', zh ? '被参考次数' : 'Reference for', ...(boot ? [zh ? '偏差校正得分' : 'Bias-corrected', '95% CI'] : [])],
       ...e.results.map((r) => [r.unit, ...(many ? [r.period] : []), num(r.eff), r.rank === null ? '–' : String(r.rank), num(r.crs), num(r.vrs), num(r.scale), rtsName(r.rts, lang), String(r.used), ...(boot ? [num(r.boot?.corrected), r.boot ? `[${num(r.boot.lo)}, ${num(r.boot.hi)}]` : '–'] : [])]),
     ],
-    note: `${zh ? '得分模型：' : 'Score: '}${modelName(p, lang)}${zh ? '。综合效率 = 纯技术效率 × 规模效率。' : '. Technical = pure technical × scale efficiency.'}`,
+    note: `${zh ? '得分模型：' : 'Score: '}${modelName(p, lang)}${zh ? `。综合技术效率 = 纯技术效率 × 规模效率${p.options.super ? '（均按普通得分计算，不超过 1）' : ''}。` : `. Technical = pure technical × scale efficiency${p.options.super ? ' (from ordinary scores, at most 1)' : ''}.`}${boot && p.options.super ? (zh ? '偏差校正得分和区间针对普通得分。' : ' Bias-corrected scores and intervals refer to the ordinary score.') : ''}`,
+    data: e.results.map((r) => [r.unit, ...(many ? [r.period] : []), r.eff, r.rank, r.crs, r.vrs, r.scale, rtsName(r.rts, lang), r.used, ...(boot ? [r.boot?.corrected ?? null, r.boot ? `[${num(r.boot.lo)}, ${num(r.boot.hi)}]` : null] : [])]),
   };
 }
 export function summaryTable(p: Project, e: Efficiency, lang: Lang): Table {
@@ -60,9 +63,10 @@ export function summaryTable(p: Project, e: Efficiency, lang: Lang): Table {
     title: zh ? '各时期平均效率' : 'Average efficiency by period',
     sheet: zh ? '平均效率' : 'Averages',
     rows: [
-      [p.roles.period ?? (zh ? '时期' : 'Period'), 'n', zh ? '平均得分' : 'Mean score', 'SD', zh ? '最小' : 'Min', zh ? '有效单元数' : 'Efficient units', zh ? '综合效率' : 'Technical', zh ? '纯技术效率' : 'Pure technical', zh ? '规模效率' : 'Scale'],
+      [p.roles.period ?? (zh ? '时期' : 'Period'), 'n', zh ? '平均得分' : 'Mean score', zh ? '标准差' : 'SD', zh ? '最小' : 'Min', zh ? '有效单元数' : 'Efficient units', zh ? '综合技术效率' : 'Technical', zh ? '纯技术效率' : 'Pure technical', zh ? '规模效率' : 'Scale'],
       ...e.summary.map((s) => [s.period || (zh ? '全部' : 'All'), String(s.n), num(s.mean), num(s.sd), num(s.min), String(s.efficient), num(s.crs), num(s.vrs), num(s.scale)]),
     ],
+    data: e.summary.map((s) => [s.period || (zh ? '全部' : 'All'), s.n, s.mean, s.sd, s.min, s.efficient, s.crs, s.vrs, s.scale]),
   };
 }
 /** Actual and target values, for the units that can improve. */
@@ -71,13 +75,19 @@ export function targetTable(p: Project, e: Efficiency, lang: Lang): Table {
   const many = new Set(e.results.map((r) => r.period)).size > 1;
   const { inputs, outputs, bads } = p.roles;
   const rows: string[][] = [];
+  const data: (string | number | null)[][] = [];
   for (const r of e.results) {
     if (r.eff === null) continue;
     const col = (l: string[], k: 'x' | 'y' | 'b') => l.map((c, i) => ({ c, t: r.score.target[k][i], s: r.score.slack[k][i], k }));
     const cells = [...col(inputs, 'x'), ...col(outputs, 'y'), ...col(bads, 'b')];
+    const refs = r.peers.filter((q) => !(q.unit === r.unit && q.period === r.period)).map((q) => `${who(q, many && p.options.frontier === 'pooled')} (${num(q.w, 2)})`).join(', ');
+    data.push([who(r, many), r.eff, ...cells.flatMap(({ c, t }) => { const a = p.data!.columns.find((q) => q.name === c)!.values[r.row] as number; return [a, t, a ? (100 * (t - a)) / a : null]; }), refs]);
     rows.push([who(r, many), num(r.eff), ...cells.map(({ c, t }) => { const a = p.data!.columns.find((q) => q.name === c)!.values[r.row] as number; const d = a ? (100 * (t - a)) / a : 0; return `${sig(t)}${Math.abs(d) >= 0.05 ? ` (${d > 0 ? '+' : '−'}${Math.abs(d).toFixed(1)}%)` : ''}`; }), r.peers.filter((q) => !(q.unit === r.unit && q.period === r.period)).slice(0, 6).map((q) => `${who(q, many && p.options.frontier === 'pooled')} (${num(q.w, 2)})`).join(', ') || '–']);
   }
+  const wide = [...inputs, ...outputs, ...bads].flatMap((c) => (zh ? [`${c} 现值`, `${c} 目标值`, `${c} 变化 %`] : [`${c} now`, `${c} target`, `${c} change %`]));
+  data.unshift([p.roles.unit ?? (zh ? '单元' : 'Unit'), zh ? '得分' : 'Score', ...wide, zh ? '参考单元（权重）' : 'Reference units (weight)']);
   return {
+    data,
     title: zh ? '目标值与参考单元' : 'Targets and reference units',
     sheet: zh ? '目标值' : 'Targets',
     rows: [[p.roles.unit ?? (zh ? '单元' : 'Unit'), zh ? '得分' : 'Score', ...inputs.map((c) => `${c} (${zh ? '投入' : 'in'})`), ...outputs.map((c) => `${c} (${zh ? '产出' : 'out'})`), ...bads.map((c) => `${c} (${zh ? '非期望' : 'undesirable'})`), zh ? '参考单元（权重）' : 'Reference units (weight)'], ...rows],
@@ -88,22 +98,38 @@ export function productivityTables(p: Project, m: Productivity, lang: Lang): Tab
   const zh = lang === 'zh';
   const head = [zh ? '技术效率变化' : 'Efficiency change', zh ? '技术进步' : 'Technical change', zh ? '纯技术效率变化' : 'Pure efficiency change', zh ? '规模效率变化' : 'Scale change', zh ? '全要素生产率' : 'Malmquist (TFP)'];
   const cells = (x: { m: number | null; ec: number | null; tc: number | null; pec: number | null; sec: number | null }) => [num(x.ec), num(x.tc), num(x.pec), num(x.sec), num(x.m)];
+  const raw = (x: { m: number | null; ec: number | null; tc: number | null; pec: number | null; sec: number | null }) => [x.ec, x.tc, x.pec, x.sec, x.m];
   const note = zh ? '大于 1 表示提高。平均值为几何平均。全要素生产率 = 技术效率变化 × 技术进步；技术效率变化 = 纯技术效率变化 × 规模效率变化。' : 'Above 1: improvement. Averages are geometric means. TFP = efficiency change × technical change; efficiency change = pure efficiency change × scale change.';
   return [
-    { title: zh ? '各时期的 Malmquist 指数' : 'Malmquist index by period', sheet: zh ? '指数-时期' : 'Index by period', rows: [[zh ? '时期' : 'Period', ...head], ...m.byPeriod.map((x) => [`${x.from}–${x.to}`, ...cells(x)]), [zh ? '平均' : 'Mean', ...cells(m.total)]], note },
-    { title: zh ? '各单元的 Malmquist 指数（各时期平均）' : 'Malmquist index by unit (mean over the periods)', sheet: zh ? '指数-单元' : 'Index by unit', rows: [[p.roles.unit ?? (zh ? '单元' : 'Unit'), ...head], ...m.byUnit.map((x) => [x.unit, ...cells(x)]), [zh ? '平均' : 'Mean', ...cells(m.total)]], note },
+    { title: zh ? '各时期的 Malmquist 指数' : 'Malmquist index by period', sheet: zh ? '指数-时期' : 'Index by period', rows: [[zh ? '时期' : 'Period', ...head], ...m.byPeriod.map((x) => [`${x.from}–${x.to}`, ...cells(x)]), [zh ? '平均' : 'Mean', ...cells(m.total)]], data: [...m.byPeriod.map((x) => [`${x.from}–${x.to}`, ...raw(x)]), [zh ? '平均' : 'Mean', ...raw(m.total)]], note },
+    { title: zh ? '各单元的 Malmquist 指数（各时期平均）' : 'Malmquist index by unit (mean over the periods)', sheet: zh ? '指数-单元' : 'Index by unit', rows: [[p.roles.unit ?? (zh ? '单元' : 'Unit'), ...head], ...m.byUnit.map((x) => [x.unit, ...cells(x)]), [zh ? '平均' : 'Mean', ...cells(m.total)]], data: [...m.byUnit.map((x) => [x.unit, ...raw(x)]), [zh ? '平均' : 'Mean', ...raw(m.total)]], note },
+    ...(m.periods.length > 2 ? [{ title: zh ? '各单元逐期的 Malmquist 指数（全要素生产率）' : 'Malmquist index (TFP) by unit and period', sheet: zh ? '指数-逐期' : 'Index unit x period', rows: [[p.roles.unit ?? (zh ? '单元' : 'Unit'), ...m.byPeriod.map((x) => `${x.from}–${x.to}`), zh ? '累计' : 'Cumulative'], ...m.units.map((u, i) => { const l = m.changes.filter((c) => c.unit === i); return [u, ...l.map((c) => num(c.m)), num(chain(l.map((c) => c.m)))]; })], note: zh ? '累计：各期指数的乘积，即末期相对于首期的变化。' : 'Cumulative: product of the period values, the change from the first to the last period.' }] : []),
   ];
 }
+/** Product of the period changes */
+export const chain = (v: (number | null)[]): number | null => (v.length && v.every((x) => x !== null) ? (v as number[]).reduce((a, b) => a * b, 1) : null);
 const coefRows = (c: Coefficient[], zh: boolean) => c.map((x) => [x.name === 'Intercept' && zh ? '常数项' : x.name, sig(x.est) + star(x.p), sig(x.se, 3), num(x.z, 2), pText(x.p)]);
+export const coefOf = (x: Explained): Coefficient[] => x.tobit?.coef ?? x.truncated?.coef ?? x.ols!.coef;
 export function explainTable(p: Project, x: Explained, lang: Lang): Table {
   const zh = lang === 'zh';
-  const c = x.tobit?.coef ?? x.ols!.coef;
+  const c = coefOf(x);
   const t = x.tobit;
+  const q = x.truncated;
+  const name = t ? 'Tobit' : q ? (zh ? '截断' : 'truncated') : 'OLS';
+  const about = t
+    ? `${zh ? `，其中 ${t.censored.high} 个在上限 1 处截尾` : `, ${t.censored.high} of them censored at 1`}; σ = ${sig(t.sigma, 3)}; log L = ${num(t.logLik, 2)}${t.lr !== null ? `; LR χ²(${c.length - 1}) = ${num(t.lr, 2)}, ${pEq(t.lrP)}` : ''}`
+    : q
+      ? zh
+        ? `，使用其中 ${q.used} 个无效单元（得分小于 1）；σ = ${sig(q.sigma, 3)}；标准误、区间和 p 值来自 ${q.times} 次参数自助法（Simar 和 Wilson，2007，算法 1）`
+        : `; ${q.used} inefficient observations (score below 1) used; σ = ${sig(q.sigma, 3)}; standard errors, intervals and p values from ${q.times} parametric bootstrap samples (Simar and Wilson, 2007, algorithm 1)`
+      : `; R² = ${num(x.ols!.r2)}`;
   return {
-    title: zh ? `效率的影响因素（${t ? 'Tobit' : 'OLS'} 回归）` : `What goes with efficiency (${t ? 'Tobit' : 'OLS'} regression)`,
+    title: zh ? `效率的影响因素（${name}回归）` : `What goes with efficiency (${name} regression)`,
     sheet: zh ? '影响因素' : 'Regression',
-    rows: [[zh ? '变量' : 'Variable', zh ? '系数' : 'Coefficient', 'SE', t ? 'z' : 't', 'p'], ...coefRows(c, zh)],
-    note: `${zh ? `因变量：${modelName(p, lang)}的得分。n = ${x.n}` : `Dependent variable: score of the ${modelName(p, lang)}. n = ${x.n}`}${t ? `${zh ? `，其中 ${t.censored.high} 个在上限 1 处截尾` : `, ${t.censored.high} of them censored at 1`}; σ = ${sig(t.sigma, 3)}; log L = ${num(t.logLik, 2)}${t.lr !== null ? `; LR χ²(${c.length - 1}) = ${num(t.lr, 2)}, ${pEq(t.lrP)}` : ''}` : `; R² = ${num(x.ols!.r2)}`}. * p < .10, ** p < .05, *** p < .01.`,
+    rows: q
+      ? [[zh ? '变量' : 'Variable', zh ? '系数' : 'Coefficient', zh ? '标准误' : 'SE', '95% CI', 'p'], ...q.coef.map((k) => [k.name === 'Intercept' && zh ? '常数项' : k.name, sig(k.est) + star(k.p), sig(k.se, 3), `[${sig(k.lo, 3)}, ${sig(k.hi, 3)}]`, pText(k.p)])]
+      : [[zh ? '变量' : 'Variable', zh ? '系数' : 'Coefficient', zh ? '标准误' : 'SE', t ? 'z' : 't', 'p'], ...coefRows(c, zh)],
+    note: `${zh ? `因变量：${modelName(p, lang)}的得分。n = ${x.n}` : `Dependent variable: score of the ${modelName(p, lang)}. n = ${x.n}`}${about}. * p < .10, ** p < .05, *** p < .01.`,
   };
 }
 export function threeStageTables(p: Project, r: ThreeStage, lang: Lang): Table[] {
@@ -120,7 +146,7 @@ export function threeStageTables(p: Project, r: ThreeStage, lang: Lang): Table[]
         [zh ? '投入松弛' : 'Slack of', ...(many && fits.some((q) => q.period) ? [p.roles.period!] : []), ...env.map((v) => (v === 'Intercept' && zh ? '常数项' : v)), 'σ²', 'γ', zh ? '单边 LR' : 'One-sided LR', 'log L'],
         ...fits.map((q) => [q.input, ...(many && fits.some((o) => o.period) ? [q.period] : []), ...env.map((_, i) => `${sig(q.fit!.coef[i].est, 3)}${star(q.fit!.coef[i].p)}${q.fit!.coef[i].z === null ? '' : ` (${num(q.fit!.coef[i].z, 2)})`}`), sig(q.fit!.sigma2, 3), num(q.fit!.gamma), `${num(q.fit!.lr, 2)}${star(q.fit!.lrP)}`, num(q.fit!.logLik, 1)]),
       ],
-      note: zh ? '括号内为 z 值。正系数表示该变量增大时投入浪费增多。* p < .10，** p < .05，*** p < .01。' : 'z values in brackets. A positive coefficient means more waste of the input when the variable is larger. * p < .10, ** p < .05, *** p < .01.',
+      note: (fits.some((q) => q.fit!.coef.some((k) => k.z !== null)) ? (zh ? '括号内为 z 值。' : 'z values in brackets. ') : zh ? '估计处于边界（γ = 1），没有标准误，系数不宜解读。' : 'The estimates lie on the boundary (γ = 1): there are no standard errors, and the coefficients should not be interpreted. ') + (zh ? '正系数表示该变量增大时投入浪费增多。* p < .10，** p < .05，*** p < .01。' : 'A positive coefficient means more waste of the input when the variable is larger. * p < .10, ** p < .05, *** p < .01.'),
     });
   const b = new Map(r.before.map((x) => [x.row, x]));
   out.push({
@@ -136,9 +162,16 @@ export function threeStageTables(p: Project, r: ThreeStage, lang: Lang): Table[]
 }
 
 const nameList = (l: string[], zh: boolean, n = 8) => (l.length > n ? `${l.slice(0, n).join(zh ? '、' : ', ')}${zh ? ` 等 ${l.length} 个` : ` and ${l.length - n} others`}` : l.join(zh ? '、' : ', '));
+export interface Results {
+  e: Efficiency;
+  m?: Productivity | null;
+  x?: Explained | null;
+  s?: ThreeStage | null;
+}
 /** A methods and results text with the numbers filled in; paragraphs are separated by an empty line. */
-export function reportText(p: Project, r: { e: Efficiency; m?: Productivity | null; x?: Explained | null; s?: ThreeStage | null }, lang: Lang): string {
+export function reportText(p: Project, r: Results, lang: Lang): string {
   const zh = lang === 'zh';
+  const T = (en: string, cn: string) => (zh ? cn : en);
   const { e } = r;
   const { inputs, outputs, bads, env } = p.roles;
   const out: string[] = [];
@@ -147,58 +180,111 @@ export function reportText(p: Project, r: { e: Efficiency; m?: Productivity | nu
   const avg = scoresOf.reduce((a, x) => a + x.eff!, 0) / scoresOf.length;
   const units = new Set(e.results.map((x) => x.unit)).size;
   const periods = e.summary.length;
-  const low = [...scoresOf].sort((a, b) => a.eff! - b.eff!)[0];
-  const omit = p.omit.length ? (zh ? `剔除了 ${p.omit.length} 行（${p.omit.map((o) => o.why || '【请注明原因】').join('；')}）。` : ` ${p.omit.length} row${p.omit.length > 1 ? 's were' : ' was'} left out (${p.omit.map((o) => o.why || '[give the reason]').join('; ')}).`) : '';
-  out.push(
-    zh
-      ? `采用${modelName(p, lang)}测算 ${units} 个单元${periods > 1 ? `在 ${e.summary[0].period}–${e.summary[periods - 1].period} 年（期）` : ''}的效率，投入指标为${inputs.join('、')}，产出指标为${outputs.join('、')}${bads.length ? `，非期望产出为${bads.join('、')}` : ''}。${periods > 1 ? (p.options.frontier === 'pooled' ? '所有时期共用一个前沿面。' : '每个时期分别构造前沿面。') : ''}计算使用 Effismith ${APP_VERSION}。${omit}`
-      : `The efficiency of ${units} units${periods > 1 ? ` in ${e.summary[0].period} to ${e.summary[periods - 1].period}` : ''} was measured with ${/^[aeiou]/.test(modelName(p, lang)) ? 'an' : 'a'} ${modelName(p, lang)}. Inputs: ${inputs.join(', ')}; outputs: ${outputs.join(', ')}${bads.length ? `; undesirable outputs: ${bads.join(', ')}` : ''}.${periods > 1 ? (p.options.frontier === 'pooled' ? ' All periods share one frontier.' : ' Every period has its own frontier.') : ''} The calculations were done in Effismith ${APP_VERSION}.${omit}`,
-  );
   const many = periods > 1;
+  const low = [...scoresOf].sort((a, b) => a.eff! - b.eff!)[0];
+  const model = modelName(p, lang);
+  const radialBads = p.options.measure === 'radial' && bads.length > 0;
+  const plural = (n: number, a: string, b: string) => (n === 1 ? a : b);
+  const label = (row: number) => {
+    const at = (c: string | null) => (c ? p.data!.columns.find((x) => x.name === c)?.values[row] : null);
+    const u = at(p.roles.unit) ?? `#${row + 1}`;
+    const t = at(p.roles.period);
+    return t === null || t === undefined ? N(String(u)) : N(`${u} ${t}`);
+  };
+  // Names in Chinese text get a space where Latin letters meet characters; the names themselves stay as they are
+  const N = (v: string) => (zh ? `\u0001${v}\u0002` : v);
+  const joinZh = (l: string[]) => l.map(N).join('、');
+
+  // Data and method
+  out.push(
+    T(
+      `The efficiency of ${units} units${many ? ` in ${periods} periods (${e.summary[0].period} to ${e.summary[periods - 1].period}; ${e.results.length} observations)` : ''} was measured with ${/^[aeiou]/.test(model) ? 'an' : 'a'} ${model}. Inputs: ${inputs.join(', ')}; outputs: ${outputs.join(', ')}${bads.length ? `; undesirable outputs: ${bads.join(', ')}${radialBads ? ', treated as inputs in this model, since less of them is better' : ''}` : ''}.${many ? (p.options.frontier === 'pooled' ? ' All periods share one frontier.' : ' Every period has its own frontier, so scores compare the units of one period.') : ''} The calculations were done in Effismith ${APP_VERSION}.`,
+      `采用${model}测算 ${units} 个决策单元（DMU）${many ? `在 ${periods} 个时期（${e.summary[0].period} 至 ${e.summary[periods - 1].period}，共 ${e.results.length} 个观测）` : ''}的效率。投入指标为${joinZh(inputs)}，产出指标为${joinZh(outputs)}${bads.length ? `，非期望产出为${joinZh(bads)}${radialBads ? '（在本模型中按越少越好的投入处理）' : ''}` : ''}。${many ? (p.options.frontier === 'pooled' ? '所有时期共用一个前沿面。' : '每个时期分别构造前沿面，因此得分只在同一时期内可比。') : ''}计算使用 Effismith ${APP_VERSION}。`,
+    ),
+  );
+  const care: string[] = [];
+  const edits = p.data?.edits ?? [];
+  if (edits.length) care.push(T(`${edits.length} ${plural(edits.length, 'value was', 'values were')} corrected before the analysis (${edits.slice(0, 5).map((x) => `${x.column} of ${label(x.row)} from ${x.from ?? 'missing'} to ${x.to ?? 'missing'}`).join('; ')}${edits.length > 5 ? '; …' : ''}).`, `分析前更正了 ${edits.length} 个数值（${edits.slice(0, 5).map((x) => `${label(x.row)}的${N(x.column)}由 ${x.from ?? '缺失'} 改为 ${x.to ?? '缺失'}`).join('；')}${edits.length > 5 ? '等' : ''}）。`));
+  if (p.omit.length) care.push(T(`${p.omit.length} ${plural(p.omit.length, 'row was', 'rows were')} left out (${p.omit.slice(0, 6).map((o) => `${label(o.row)}: ${o.why || '[give the reason]'}`).join('; ')}${p.omit.length > 6 ? '; …' : ''}).`, `剔除了 ${p.omit.length} 行数据（${p.omit.slice(0, 6).map((o) => `${label(o.row)}：${o.why || '【请注明原因】'}`).join('；')}${p.omit.length > 6 ? '等' : ''}）。`));
+  // Warnings that a reader must know; what the program says to the user is not all fit for a paper
+  for (const n of e.notes) {
+    if (n.level !== 'warn') continue;
+    if (['dropped', 'few'].includes(n.code)) care.push(zh ? n.zh : n.en);
+    else if (['twice', 'odd', 'sign', 'many', 'infeasible'].includes(n.code)) care.push(zh ? `【请核对：${n.zh}】` : `[To settle before use: ${n.en}]`);
+  }
+  if (care.length) out.push(care.join(zh ? '' : ' '));
+
+  // Scores
   const c = e.results.filter((x) => x.scale !== null);
   const share = (k: UnitResult['rts']) => c.filter((x) => x.rts === k).length;
   const mean = (f: (x: UnitResult) => number | null) => c.reduce((a, x) => a + f(x)!, 0) / (c.length || 1);
+  const [mc, mv, ms] = [mean((x) => x.crs), mean((x) => x.vrs), mean((x) => x.scale)];
+  const names = eff.length && eff.length <= 12 && !many;
+  const even = Math.abs(mv - ms) < 0.01;
   out.push(
-    zh
-      ? `平均得分为 ${num(avg)}；${scoresOf.length} 个得分中有 ${eff.length} 个${p.options.super ? '达到或超过' : '等于'} 1${eff.length && eff.length <= 12 && !many ? `（${nameList(eff.map((x) => x.unit), zh, 12)}）` : ''}，最低的是 ${who(low, many)}（${num(low.eff)}）。综合技术效率平均为 ${num(mean((x) => x.crs))}，分解为纯技术效率 ${num(mean((x) => x.vrs))} 和规模效率 ${num(mean((x) => x.scale))}，${mean((x) => x.vrs) < mean((x) => x.scale) ? '无效率主要来自管理和技术，而不是规模' : '无效率主要来自规模，而不是管理和技术'}。规模报酬递增、不变、递减的分别有 ${share('increasing')}、${share('constant')}、${share('decreasing')} 个。`
-      : `The mean score was ${num(avg)}; ${eff.length} of ${scoresOf.length} scores ${p.options.super ? 'reached 1 or more' : 'were 1'}${eff.length && eff.length <= 12 && !many ? ` (${nameList(eff.map((x) => x.unit), zh, 12)})` : ''}, and the lowest was ${who(low, many)} (${num(low.eff)}). Technical efficiency averaged ${num(mean((x) => x.crs))}, made up of pure technical efficiency (${num(mean((x) => x.vrs))}) and scale efficiency (${num(mean((x) => x.scale))}): inefficiency came mainly from ${mean((x) => x.vrs) < mean((x) => x.scale) ? 'management and technique rather than scale' : 'scale rather than management and technique'}. Returns to scale were increasing for ${share('increasing')}, constant for ${share('constant')} and decreasing for ${share('decreasing')}.`,
+    T(
+      `The mean score was ${num(avg)}; ${eff.length} of ${scoresOf.length} scores ${p.options.super ? 'reached 1 or more' : 'were 1'}${names ? ` (${nameList(eff.map((x) => x.unit), zh, 12)})` : ''}, and the lowest was ${who(low, many)} (${num(low.eff)}). Technical efficiency averaged ${num(mc)}, the product of pure technical efficiency (mean ${num(mv)}) and scale efficiency (mean ${num(ms)}). ${even ? 'Both parts contributed about equally to inefficiency.' : mv < ms ? 'Pure technical efficiency was the lower part: inefficiency came more from the use of resources than from the size of the units.' : 'Scale efficiency was the lower part: inefficiency came more from the size of the units than from the use of resources.'} Returns to scale were increasing for ${share('increasing')} ${many ? 'observations' : 'units'}, constant for ${share('constant')} and decreasing for ${share('decreasing')}.`,
+      `平均得分为 ${num(avg)}；${scoresOf.length} 个得分中有 ${eff.length} 个${p.options.super ? '达到或超过' : '等于'} 1${names ? `（${nameList(eff.map((x) => x.unit), zh, 12)}）` : ''}，最低的是${N(who(low, many))}（${num(low.eff)}）。综合技术效率均值为 ${num(mc)}，等于纯技术效率（均值 ${num(mv)}）与规模效率（均值 ${num(ms)}）的乘积。${even ? '两部分对无效率的影响大致相当。' : mv < ms ? '纯技术效率较低，说明无效率更多来自资源的使用，而不是规模。' : '规模效率较低，说明无效率更多来自规模，而不是资源的使用。'}规模报酬递增、不变和递减的${many ? '观测' : '单元'}分别有 ${share('increasing')}、${share('constant')} 和 ${share('decreasing')} 个。`,
+    ),
   );
   if (e.results.some((x) => x.boot)) {
     const b = e.results.filter((x) => x.boot);
-    out.push(zh ? `用平滑自助法（Simar 和 Wilson，1998；${p.options.bootstrap} 次）校正偏差后，平均得分为 ${num(b.reduce((a, x) => a + x.boot!.corrected, 0) / b.length)}。` : `After correction for bias with a smoothed bootstrap (Simar and Wilson, 1998; ${p.options.bootstrap} replications) the mean score was ${num(b.reduce((a, x) => a + x.boot!.corrected, 0) / b.length)}.`);
+    const bc = b.reduce((a, x) => a + x.boot!.corrected, 0) / b.length;
+    const ordinary = p.options.super ? T(' of the ordinary scores', '（针对普通得分）') : '';
+    out.push(T(`After correction for bias with a smoothed bootstrap${ordinary} (Simar and Wilson, 1998; ${p.options.bootstrap} replications) the mean score was ${num(bc)}. Units whose 95% intervals overlap should not be ranked against each other.`, `用平滑自助法（Simar 和 Wilson，1998；${p.options.bootstrap} 次）校正偏差后${ordinary}，平均得分为 ${num(bc)}。95% 区间相互重叠的单元之间不宜排名。`));
   }
   if (r.m) {
     const t = r.m.total;
-    const pct = (v: number | null) => (v === null ? '–' : `${v >= 1 ? (zh ? '提高' : 'rose by') : zh ? '下降' : 'fell by'} ${Math.abs((v - 1) * 100).toFixed(1)}%`);
+    const pct = (v: number | null) => (v === null ? '–' : `${v >= 1 ? '+' : '−'}${Math.abs((v - 1) * 100).toFixed(1)}%`);
+    const up = (v: number | null) => (v === null ? '–' : `${v >= 1 ? T('rose by', '提高') : T('fell by', '下降')} ${Math.abs((v - 1) * 100).toFixed(1)}%`);
     const best = [...r.m.byUnit].filter((x) => x.m !== null).sort((a, b) => b.m! - a.m!);
-    const drive = t.ec !== null && t.tc !== null ? (Math.abs(Math.log(t.tc)) > Math.abs(Math.log(t.ec)) ? (zh ? '技术进步（前沿面移动）' : 'technical change (a shift of the frontier)') : zh ? '技术效率变化（追赶）' : 'efficiency change (catching up)') : '';
     const g = p.options.index === 'global' || p.options.measure === 'sbm';
+    const drive = t.ec !== null && t.tc !== null && Math.abs(Math.log(t.tc) - Math.log(t.ec)) > 0.002 ? (Math.abs(Math.log(t.tc)) > Math.abs(Math.log(t.ec)) ? T('mainly through technical change, a shift of the frontier', '主要来自技术进步，即前沿面的移动') : T('mainly through efficiency change, the distance to the frontier', '主要来自技术效率变化，即与前沿面距离的变化')) : '';
+    const by = r.m.byPeriod.filter((x) => x.m !== null).sort((a, b) => a.m! - b.m!);
+    const total = chain(r.m.byPeriod.map((x) => x.m));
+    const [first, last] = [r.m.periods[0], r.m.periods[r.m.periods.length - 1]];
+    const span = (x: { from: string; to: string }) => `${x.from}–${x.to}`;
     out.push(
-      zh
-        ? `${g ? '全局 ' : ''}Malmquist 指数显示，全要素生产率年均${pct(t.m)}，其中技术效率${pct(t.ec)}，技术${pct(t.tc)}，变化主要来自${drive}。${best.length > 1 ? `提高最多的是 ${best[0].unit}（${num(best[0].m)}），最少的是 ${best[best.length - 1].unit}（${num(best[best.length - 1].m)}）。` : ''}`
-        : `According to the ${g ? 'global ' : ''}Malmquist index total factor productivity ${pct(t.m)} a period on average; efficiency ${pct(t.ec)} and technology ${pct(t.tc)}, so the change came mainly from ${drive}. ${best.length > 1 ? `${best[0].unit} gained most (${num(best[0].m)}), ${best[best.length - 1].unit} least (${num(best[best.length - 1].m)}).` : ''}`,
+      T(
+        `The ${g ? 'global ' : ''}Malmquist index covers the ${r.m.units.length} units observed in every period${r.m.gone.length ? ` (without ${nameList(r.m.gone, zh)})` : ''}. Total factor productivity ${up(t.m)} a period on average${r.m.periods.length > 2 && total ? `, ${pct(total)} in all from ${first} to ${last}` : ''}${drive ? `, ${drive}` : ''}: efficiency change contributed ${pct(t.ec)} and technical change ${pct(t.tc)} a period.${by.length > 1 ? ` The strongest rise was in ${span(by[by.length - 1])} (${num(by[by.length - 1].m)}), the ${by[0].m! < 1 ? 'deepest fall' : 'weakest rise'} in ${span(by[0])} (${num(by[0].m)}; efficiency ${num(by[0].ec)}, technology ${num(by[0].tc)}).` : ''}${best.length > 1 ? ` Over the units, ${best[0].unit} had the highest mean index (${num(best[0].m)}) and ${best[best.length - 1].unit} the lowest (${num(best[best.length - 1].m)}).` : ''}`,
+        `${g ? '全局 ' : ''}Malmquist 指数基于每个时期都有数据的 ${r.m.units.length} 个单元${r.m.gone.length ? `（不含${N(nameList(r.m.gone, zh))}）` : ''}。全要素生产率平均每期${up(t.m)}${r.m.periods.length > 2 && total ? `，${first} 至 ${last} 累计 ${pct(total)}` : ''}${drive ? `，${drive}` : ''}：平均每期技术效率变化贡献 ${pct(t.ec)}，技术进步贡献 ${pct(t.tc)}。${by.length > 1 ? `提高最多的时期是 ${span(by[by.length - 1])}（${num(by[by.length - 1].m)}），${by[0].m! < 1 ? '下降最多' : '提高最少'}的是 ${span(by[0])}（${num(by[0].m)}；技术效率变化 ${num(by[0].ec)}，技术进步 ${num(by[0].tc)}）。` : ''}${best.length > 1 ? `各单元中，平均指数最高的是${N(best[0].unit)}（${num(best[0].m)}），最低的是${N(best[best.length - 1].unit)}（${num(best[best.length - 1].m)}）。` : ''}`,
+      ),
     );
   }
   if (r.x) {
-    const co = (r.x.tobit?.coef ?? r.x.ols!.coef).slice(1);
+    const co = coefOf(r.x).slice(1);
     const on = co.filter((q) => q.p !== null && q.p < 0.05);
     const off = co.filter((q) => !on.includes(q));
+    const kind = r.x.tobit ? T('A Tobit regression', 'Tobit 回归') : r.x.truncated ? T('A truncated regression', `对 ${r.x.truncated.used} 个无效观测所做的截断回归（Simar 和 Wilson，2007；自助法 ${r.x.truncated.times} 次）`) : T('A linear regression', '线性回归');
     out.push(
-      zh
-        ? `${r.x.tobit ? 'Tobit' : 'OLS'} 回归显示，${on.length ? on.map((q) => `${q.name} 与效率${q.est > 0 ? '正' : '负'}相关（b = ${sig(q.est, 3)}，${pEq(q.p)}）`).join('；') : '所考察的环境变量与效率均无显著关系'}${on.length && off.length ? `；${off.map((q) => q.name).join('、')} 不显著` : ''}。`
-        : `In a ${r.x.tobit ? 'Tobit' : 'linear'} regression ${on.length ? on.map((q) => `${q.name} went with ${q.est > 0 ? 'higher' : 'lower'} efficiency (b = ${sig(q.est, 3)}, ${pEq(q.p)})`).join('; ') : 'none of the circumstances examined was significantly related to efficiency'}${on.length && off.length ? `; ${off.map((q) => q.name).join(', ')} ${off.length > 1 ? 'were' : 'was'} not significant` : ''}.`,
+      T(
+        `${kind} of the scores${r.x.truncated ? ` on the ${r.x.truncated.used} inefficient observations (Simar and Wilson, 2007; ${r.x.truncated.times} bootstrap samples)` : ''} was fitted: ${on.length ? on.map((q) => `${q.name} went with ${q.est > 0 ? 'higher' : 'lower'} efficiency (b = ${sig(q.est, 3)}, ${pEq(q.p)})`).join('; ') : 'none of the circumstances examined was significantly related to efficiency'}${on.length && off.length ? `; ${off.map((q) => `${q.name} (${pEq(q.p)})`).join(', ')} ${off.length > 1 ? 'were' : 'was'} not significant` : ''}. These are associations, not proof of a cause.${r.x.truncated ? '' : ' The scores share a frontier and are not independent, so the standard errors are approximate.'}`,
+        `以效率得分为因变量，${kind}显示，${on.length ? on.map((q) => `${N(q.name)}与效率显著${q.est > 0 ? '正' : '负'}相关（b = ${sig(q.est, 3)}，${pEq(q.p)}）`).join('；') : '所考察的环境变量与效率均无显著关系'}${on.length && off.length ? `；${off.map((q) => `${N(q.name)}（${pEq(q.p)}）`).join('、')}不显著` : ''}。以上是相关关系，不能证明因果。${r.x.truncated ? '' : '各得分共用一个前沿面，彼此不独立，标准误为近似值。'}`,
+      ),
     );
   }
   if (r.s) {
     const m2 = (l: UnitResult[], f: (x: UnitResult) => number | null) => { const v = l.map(f).filter((q): q is number => q !== null); return v.reduce((a, q) => a + q, 0) / (v.length || 1); };
     const { before: b, after: a } = r.s;
+    const line = (f: (x: UnitResult) => number | null) => [num(m2(b, f)), num(m2(a, f))];
+    const [c0, c1] = line((x) => x.crs);
+    const [v0, v1] = line((x) => x.vrs);
+    const [s0, s1] = line((x) => x.scale);
+    const edge = r.s.sfa.filter((q) => q.fit && q.fit.gamma > 0.9999).length;
+    const fits = r.s.sfa.filter((q) => q.fit).length;
     out.push(
-      zh
-        ? `三阶段 DEA（Fried 等，2002）以${env.join('、')}为环境变量，用随机前沿模型剔除环境和随机因素。调整后平均综合技术效率由 ${num(m2(b, (x) => x.crs))} 变为 ${num(m2(a, (x) => x.crs))}，纯技术效率由 ${num(m2(b, (x) => x.vrs))} 变为 ${num(m2(a, (x) => x.vrs))}，规模效率由 ${num(m2(b, (x) => x.scale))} 变为 ${num(m2(a, (x) => x.scale))}。`
-        : `Three-stage DEA (Fried et al., 2002) with ${env.join(', ')} as environmental variables removed the influence of circumstances and luck by stochastic frontier regressions of the input slacks. Mean technical efficiency went from ${num(m2(b, (x) => x.crs))} to ${num(m2(a, (x) => x.crs))}, pure technical efficiency from ${num(m2(b, (x) => x.vrs))} to ${num(m2(a, (x) => x.vrs))} and scale efficiency from ${num(m2(b, (x) => x.scale))} to ${num(m2(a, (x) => x.scale))}.`,
+      r.s.moved < 0.001
+        ? T(
+            `Three-stage DEA (Fried et al., 2002) with ${env.join(', ')} as environmental variables changed nothing here: the stochastic frontier regressions of the input slacks could not separate circumstances and luck from inefficiency (γ = 1 in ${edge} of ${fits} regressions), so the inputs were adjusted by less than 0.1%. This does not show that circumstances are unimportant; the regression of the scores is the better guide.`,
+            `以${joinZh(env)}为环境变量的三阶段 DEA（Fried 等，2002）在这里没有起到调整作用：投入松弛的随机前沿回归无法把环境和运气与管理无效率分开（${fits} 个回归中有 ${edge} 个 γ = 1），投入的调整幅度不到 0.1%。这并不说明环境因素不重要，此时应以得分的回归分析为准。`,
+          )
+        : T(
+            `Three-stage DEA (Fried et al., 2002) with ${env.join(', ')} as environmental variables adjusted the inputs for circumstances and luck by stochastic frontier regressions of the input slacks. Mean technical efficiency went from ${c0} to ${c1}, pure technical efficiency from ${v0} to ${v1} and scale efficiency from ${s0} to ${s1}.${edge ? ` In ${edge} of ${fits} regressions no random noise could be separated (γ = 1); the adjustment for these inputs is small and uncertain.` : ''}`,
+            `三阶段 DEA（Fried 等，2002）以${joinZh(env)}为环境变量，通过投入松弛的随机前沿回归，对投入作了环境和随机因素的调整。调整后平均综合技术效率由 ${c0} 变为 ${c1}，纯技术效率由 ${v0} 变为 ${v1}，规模效率由 ${s0} 变为 ${s1}。${edge ? `${fits} 个回归中有 ${edge} 个无法分离出随机噪声（γ = 1），这些投入的调整量小且不确定。` : ''}`,
+          ),
     );
   }
-  return out.join('\n\n');
+  return out.join('\n\n').replace(/([\u4e00-\u9fff])\u0001(?=[!-~])/g, '$1 ').replace(/([!-~])\u0002(?=[\u4e00-\u9fff])/g, '$1 ').replace(/[\u0001\u0002]/g, '');
 }
 
 /** R code (package Benchmarking) for the radial scores and the Malmquist index, so that others can check them. */
@@ -209,6 +295,7 @@ export function rScript(p: Project): string {
   const cols = (l: string[]) => `c(${l.map(q).join(', ')})`;
   const file = (p.data?.source || 'data.csv').replace(/\.(xlsx|xls|sav|tsv|txt)$/i, '.csv');
   const lines = [`# ${p.name}`, `# Exported from Effismith ${APP_VERSION}; repeats the main results with R`, `# Save the data as ${file} in the working folder first`, 'library(Benchmarking)', `d <- read.csv(${q(file)}, check.names = FALSE, fileEncoding = "UTF-8-BOM")`];
+  for (const x of p.data?.edits ?? []) lines.push(`d[${x.row + 1}, ${q(x.column)}] <- ${x.to === null ? 'NA' : typeof x.to === 'number' ? x.to : q(x.to)}   # corrected by hand, was ${String(x.from ?? 'missing').replace(/[\r\n]/g, ' ')}`);
   if (p.omit.length) lines.push(`d <- d[-c(${p.omit.map((x) => x.row + 1).join(', ')}), ]   # rows left out by hand`);
   lines.push(`d <- d[complete.cases(d[, ${cols([...inputs, ...outputs, ...bads])}]), ]`);
   const rts = { crs: 'crs', vrs: 'vrs', nirs: 'drs', ndrs: 'irs' }[o.rts];
@@ -231,6 +318,10 @@ export function rScript(p: Project): string {
   else lines.push(`result <- cbind(d[, ${cols([...(unit ? [unit] : []), ...(period ? [period] : [])]) || 'integer(0)'}, drop = FALSE], score(d))`);
   lines.push('print(result, digits = 4, row.names = FALSE)');
   if (period && unit && o.measure === 'radial' && o.index === 'adjacent') lines.push('', '# Malmquist index (units observed in every period)', `m <- malmquist(as.matrix(d[, ${cols([...inputs, ...bads])}]), as.matrix(d[, ${cols(outputs)}]), ID = d[[${q(unit)}]], TIME = d[[${q(period)}]], RTS = "crs", ORIENTATION = ${q(inp ? 'in' : 'out')})`, 'print(data.frame(unit = m$id, period = m$time, tfp = m$m, technical = m$tc, efficiency = m$ec), digits = 4)');
+  if (o.bootstrap && o.measure === 'radial') lines.push('', '# Bias-corrected scores (random numbers and bandwidth differ, so expect small deviations)', `g <- ${period && o.frontier === 'period' ? `split(d, d[[${q(period)}]])` : 'list(d)'}`, `for (k in g) { b <- dea.boot(as.matrix(k[, ${cols([...inputs, ...bads])}, drop = FALSE]), as.matrix(k[, ${cols(outputs)}, drop = FALSE]), NREP = ${o.bootstrap}, RTS = ${q(rts)}, ORIENTATION = ${q(inp ? 'in' : 'out')}); print(cbind(k[, ${cols([...(unit ? [unit] : []), ...(period ? [period] : [])]) || 'integer(0)'}, drop = FALSE], corrected = b$eff.bc, b$conf.int), digits = 4, row.names = FALSE) }`);
+  const not = [...(period && (o.index === 'global' || o.measure === 'sbm') ? ['the global Malmquist index'] : []), ...(env.length && o.second === 'truncated' ? ['the truncated regression with bootstrap (see package rDEA)'] : []), ...(env.length ? ['three-stage DEA (see package frontier for its second stage)'] : [])];
+  if (not.length) lines.push('', `# Not repeated here: ${not.join('; ')}`);
+  if (env.length && o.second === 'ols') lines.push('', '# Second stage', `x <- cbind(result["score"], d[order(${period && o.frontier === 'period' ? `d[[${q(period)}]]` : 'seq_len(nrow(d))'}), ${cols(env)}, drop = FALSE])`, 'summary(lm(score ~ ., data = x))');
   if (env.length && o.second === 'tobit') lines.push('', '# Second stage', `x <- cbind(result["score"], d[order(${period && o.frontier === 'period' ? `d[[${q(period)}]]` : 'seq_len(nrow(d))'}), ${cols(env)}, drop = FALSE])`, `summary(AER::tobit(score ~ ., left = -Inf, right = ${o.super ? 'Inf' : '1'}, data = x))`);
   return lines.join('\n') + '\n';
 }

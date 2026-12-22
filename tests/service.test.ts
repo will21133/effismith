@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import type { AddressInfo } from 'node:net';
 import { Store } from '../app/store.ts';
-import { applyChange, emptyProject, parseProject } from '../core/model.ts';
+import { applyChange, changeSchema, emptyProject, parseProject } from '../core/model.ts';
 import { exampleProject } from '../core/example.ts';
 import { ZipReader } from '../app/zip.ts';
 import { makeExport } from '../app/exporters.ts';
@@ -113,7 +113,7 @@ test('files: sheets with short names and real numbers, a report with all parts, 
   const p = exampleProject('en');
   const z = new ZipReader(makeExport(p, 'xlsx', { lang: 'en' }).data as Buffer);
   const names = [...z.read('xl/workbook.xml')!.toString().matchAll(/sheet name="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(names, ['Scores', 'Averages', 'Targets', 'Index by period', 'Index by unit', 'Regression', 'Stage 2 SFA', 'Stages 1 and 3', 'Text']);
+  assert.deepEqual(names, ['Scores', 'Averages', 'Targets', 'Index by period', 'Index by unit', 'Index unit x period', 'Regression', 'Stage 2 SFA', 'Stages 1 and 3', 'Text']);
   const t = columnsOf(xlsxRows(makeExport(p, 'xlsx', { lang: 'en' }).data as Buffer).slice(0, 89));
   assert.equal(typeof t.find((c) => c.name === 'Score')!.values[0], 'number');
   const doc = new ZipReader(makeExport(p, 'docx', { lang: 'zh' }).data as Buffer).read('word/document.xml')!.toString();
@@ -121,4 +121,22 @@ test('files: sheets with short names and real numbers, a report with all parts, 
   const csv = (makeExport(p, 'csv', { lang: 'en' }).data as string).split('\r\n');
   assert.match(csv[0], /Hills,score,technical,pure_technical,scale$/);
   assert.equal(csv.filter(Boolean).length, 89);
+});
+
+test('changing one option leaves the others alone', () => {
+  const c = changeSchema.parse({ options: { bootstrap: 200 }, roles: { env: ['Hills'] } });
+  assert.deepEqual(c, { options: { bootstrap: 200 }, roles: { env: ['Hills'] } });
+  const p = applyChange(exampleProject('en'), { options: { measure: 'sbm', orientation: 'non', rts: 'crs' } }).project;
+  const q = applyChange(p, c).project;
+  assert.deepEqual([q.options.measure, q.options.orientation, q.options.rts, q.options.bootstrap], ['sbm', 'non', 'crs', 200]);
+  assert.equal(q.roles.inputs.length, p.roles.inputs.length);
+});
+
+test('numbers with commas: thousands, decimals and what cannot be told', () => {
+  const col = (cells: string[], english = false) => columnsOf([['a'], ...cells.map((c) => [c])], english)[0].values;
+  assert.deepEqual(col(['1,200', '900', '12,500'], true), [1200, 900, 12500]);
+  assert.deepEqual(col(['1,234,567', '900']), [1234567, 900]);
+  assert.deepEqual(col(['1,200.50', '3']), [1200.5, 3]);
+  assert.deepEqual(col(['3,5', '4', '2,25']), [3.5, 4, 2.25]);
+  assert.deepEqual(col(['3,5', '4']), [3.5, 4]);
 });

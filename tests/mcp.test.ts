@@ -40,7 +40,7 @@ after(async () => {
 
 test('from a file to a report, saved for the app', async () => {
   const { tools } = await client.listTools();
-  assert.equal(tools.length, 14);
+  assert.equal(tools.length, 16);
   for (const t of tools) assert.ok(t.description && t.description.length > 20, t.name);
   await call('create_project', { name: 'Buses' });
   let r = await call('import_data', { project: 'Buses', path: csv });
@@ -61,11 +61,15 @@ test('from a file to a report, saved for the app', async () => {
   assert.ok(d.score < 0.8 && d.targets.find((t: any) => t.indicator === 'Drivers').change_percent < -20 && d.compared_with.length > 0);
   r = await call('productivity_change', { project: 'Buses' });
   assert.equal(r.data.by_period.length, 3);
-  assert.ok(Math.abs(r.data.mean.tfp - r.data.mean.efficiency_change * r.data.mean.technical_change) < 1e-3);
+  const mm = r.data.mean_per_period;
+  assert.ok(Math.abs(mm.tfp - mm.efficiency_change * mm.technical_change) < 1e-3);
+  assert.ok(Math.abs(r.data.cumulative.tfp - r.data.by_period.reduce((a: number, x: any) => a * x.tfp, 1)) < 1e-3);
   r = await call('explain_efficiency', { project: 'Buses' });
   assert.ok(r.data.coefficients.find((c: any) => c.variable === 'Density').p < 0.01 || r.data.coefficients.find((c: any) => c.variable === 'Density').p === '<0.0001');
   r = await call('three_stage', { project: 'Buses' });
-  assert.equal(r.data.scores.length, 88);
+  assert.equal(r.data.scores.length, 22);
+  assert.ok(r.data.scores.every((x: any) => x.period === '2024'));
+  assert.equal((await call('three_stage', { project: 'Buses', period: 'all' })).data.scores.length, 88);
   assert.equal(r.data.slack_regressions.length, 12);
   // SBM with an undesirable output and super-efficiency; saved, so the app shows the same
   await call('set_roles', { project: 'Buses', undesirable_outputs: ['CO2'] });
@@ -75,7 +79,7 @@ test('from a file to a report, saved for the app', async () => {
   const p = new Store(join(dir, 'data')).read(new Store(join(dir, 'data')).list()[0].id);
   assert.equal(p.options.measure, 'sbm');
   r = await call('report', { project: 'Buses', language: 'zh', tables: true });
-  assert.match(r.text, /含非期望产出的SBM 模型/);
+  assert.match(r.text, /采用考虑非期望产出的非导向超效率 SBM 模型（/);
   assert.match(r.text, /第二阶段/);
   r = await call('export', { project: 'Buses', kind: 'r' });
   assert.match(readFileSync(r.data.saved, 'utf8'), /lpSolve::lp/);
@@ -91,19 +95,18 @@ test('mistakes are explained', async () => {
   assert.match((await call('set_roles', { project: 'M', inputs: ['Staff'], outputs: ['Staff'] })).text, /two roles/);
   await call('set_roles', { project: 'M', unit: 'Bank', inputs: ['Staff'], outputs: ['Profit'] });
   assert.match((await call('check_data', { project: 'M' })).text, /Profit has negative values \(B\)/);
-  await call('set_roles', { project: 'M', outputs: ['City'] });
-  assert.match((await call('check_data', { project: 'M' })).text, /City contains text/);
+  assert.match((await call('set_roles', { project: 'M', outputs: ['City'] })).text, /City contains text.*Nothing was changed/);
   await call('set_roles', { project: 'M', outputs: ['Loans'] });
   const r = await call('check_data', { project: 'M' });
   assert.equal(r.data.usable_rows, 4);
-  assert.match(r.text, /1 row was left out because a number is missing \(row 3\)/);
+  assert.match(r.text, /1 row was left out because a number is missing \(row 3, C\)/);
   assert.match(r.text, /Few units/);
   assert.match((await call('productivity_change', { project: 'M' })).text, /needs a period column/);
   assert.match((await call('explain_efficiency', { project: 'M' })).text, /environmental variable/);
   assert.match((await call('measure_efficiency', { project: 'M', measure: 'radial', orientation: 'non' })).text, /needs a direction/);
   assert.match((await call('unit_details', { project: 'M', unit: 'Q' })).text, /No unit “Q”.*A, B/);
   await call('leave_out_rows', { project: 'M', rows: [{ row: 2, reason: 'merged in 2024' }] });
-  assert.match((await call('report', { project: 'M' })).text, /1 row was left out \(merged in 2024\)/);
+  assert.match((await call('report', { project: 'M' })).text, /1 row was left out \(B: merged in 2024\)/);
   assert.match((await call('import_data', { project: 'M', path: 'x.csv' })).text, /absolute path/);
   assert.match((await call('get_project', { project: 'nope' })).text, /No project “nope”/);
 });
@@ -119,4 +122,44 @@ test('a value in the wrong unit is pointed out', async () => {
   const r = await call('check_data', { project: 'Odd' });
   assert.equal(r.data.findings.length, 1);
   assert.match(r.data.findings[0], /Fuel = \d+ \(Iris Buses 2022, row 31\)/);
+});
+
+test('nothing is dropped or changed in silence', async () => {
+  const all = (await call('get_project', { project: 'Odd' })).data;
+  let r = await call('leave_out_rows', { project: 'Odd', rows: [{ row: 5, reason: 'closed down' }] });
+  r = await call('leave_out_rows', { project: 'Odd', rows: [{ row: 9, reason: 'merged' }] });
+  assert.deepEqual(r.data.all_rows_left_out.map((x: any) => x.row), [5, 9]);
+  r = await call('leave_out_rows', { project: 'Odd', use_again: [5] });
+  assert.deepEqual(r.data.all_rows_left_out.map((x: any) => x.row), [9]);
+  assert.match((await call('leave_out_rows', { project: 'Odd', rows: [{ row: 5, reason: '' }] })).text, /reason/);
+  assert.match((await call('measure_efficiency', { project: 'Odd', orientaton: 'out' })).text, /orientaton/);
+  assert.match((await call('measure_efficiency', { project: 'Odd', period: '1999' })).text, /Periods: 2021/);
+  // A value is corrected, and the report says so
+  const fuel = all.columns.indexOf('Fuel');
+  assert.ok(fuel > 0);
+  r = await call('correct_values', { project: 'Odd', corrections: [{ row: 31, column: 'fuel', value: 100 }] });
+  assert.equal(r.data.corrected[0].name, 'Iris Buses 2022');
+  assert.match((await call('report', { project: 'Odd' })).text, /1 value was corrected before the analysis \(Fuel of Iris Buses 2022 from \d+ to 100\)/);
+  assert.match(readFileSync((await call('export', { project: 'Odd', kind: 'r' })).data.saved, 'utf8'), /d\[31, "Fuel"\] <- 100/);
+  // A column that changes sides is named
+  r = await call('set_roles', { project: 'Odd', outputs: ['Passengers', 'Fuel'] });
+  assert.deepEqual(r.data.columns_that_lost_their_earlier_role, ['Fuel: inputs → outputs']);
+  await call('set_roles', { project: 'Odd', inputs: ['Drivers', 'Fuel'], outputs: ['Passengers'] });
+  // Options that a call changes are named; comparing models saves nothing
+  r = await call('productivity_change', { project: 'Odd', orientation: 'out' });
+  assert.match(r.data.options_changed[0], /orientation: in → out/);
+  r = await call('compare_models', { project: 'Odd', models: [{ returns_to_scale: 'crs' }, { without: ['Fuel'] }], period: '2023' });
+  assert.equal(r.data.models.length, 3);
+  assert.ok(r.data.models[1].rank_correlation_with_A < 1 && r.data.models[1].rank_correlation_with_A > 0.3);
+  assert.equal((await call('get_project', { project: 'Odd' })).data.options.rts, 'vrs');
+});
+
+test('super-efficiency leaves scale efficiency and its conclusion alone', async () => {
+  const plain = (await call('measure_efficiency', { project: 'Odd', orientation: 'in', super_efficiency: false, period: '2024' })).data;
+  const sup = (await call('measure_efficiency', { project: 'Odd', super_efficiency: true, period: '2024' })).data;
+  assert.ok(sup.scores.some((x: any) => x.score > 1));
+  for (const x of sup.scores) {
+    const y = plain.scores.find((q: any) => q.unit === x.unit);
+    assert.deepEqual([x.technical, x.pure_technical, x.scale, x.returns_to_scale], [y.technical, y.pure_technical, y.scale, y.returns_to_scale]);
+  }
 });

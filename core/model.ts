@@ -17,7 +17,7 @@ export class UserError extends Error {
 const name = z.string().min(1).max(200);
 export const columnSchema = z.object({ name, values: z.array(z.union([z.number(), z.string().max(500), z.null()])).max(20000) });
 export type Column = z.infer<typeof columnSchema>;
-export const dataSchema = z.object({ source: z.string().max(300).default(''), columns: z.array(columnSchema).max(200) });
+export const dataSchema = z.object({ source: z.string().max(300).default(''), columns: z.array(columnSchema).max(200), /** Single values corrected by hand; the columns hold the new value */ edits: z.array(z.object({ row: z.number().int().min(0), column: name, from: z.union([z.number(), z.string(), z.null()]), to: z.union([z.number(), z.string(), z.null()]) })).max(5000).optional() });
 export type Data = z.infer<typeof dataSchema>;
 
 export const rolesSchema = z.object({
@@ -44,7 +44,8 @@ export const optionsSchema = z.object({
   index: z.enum(['adjacent', 'global']).default('adjacent'),
   bootstrap: z.number().int().min(0).max(5000).default(0),
   seed: z.number().int().min(1).max(2147483646).default(20260101),
-  second: z.enum(['tobit', 'ols']).default('tobit'),
+  /** Second stage: Tobit, least squares, or truncated regression with bootstrap (Simar and Wilson 2007) */
+  second: z.enum(['tobit', 'ols', 'truncated']).default('tobit'),
 });
 export type Options = z.infer<typeof optionsSchema>;
 
@@ -93,12 +94,16 @@ export function parseProject(raw: unknown): Project {
 
 // ---------- Changes ----------
 
+/** Fields without their defaults: a change must carry only what was given, or it would reset everything else. */
+const given = <T extends z.ZodRawShape>(o: z.ZodObject<T>) =>
+  z.object(Object.fromEntries(Object.entries(o.shape).map(([k, v]) => [k, ((v instanceof z.ZodDefault ? v.unwrap() : v) as z.ZodType).optional()]))) as unknown as z.ZodType<Partial<z.infer<typeof o>>>;
+
 export const changeSchema = z.object({
   name: z.string().min(1).max(200).optional(),
   notes: z.string().max(100000).optional(),
   data: dataSchema.nullable().optional(),
-  roles: rolesSchema.partial().optional(),
-  options: optionsSchema.partial().optional(),
+  roles: given(rolesSchema).optional(),
+  options: given(optionsSchema).optional(),
   omit: projectSchema.shape.omit.unwrap().optional(),
 });
 export type Change = z.infer<typeof changeSchema>;
@@ -134,4 +139,15 @@ export function applyChange(p: Project, c: Change): { project: Project; inverse:
     if (!inverse.options && project.options !== next.options) inverse.options = p.options;
   }
   return { project, inverse };
+}
+
+/** Correct one value; what it was is kept for the report and the R script. */
+export function editValue(d: Data, row: number, column: string, to: number | string | null): Data {
+  const c = d.columns.find((x) => x.name === column);
+  if (!c || row >= c.values.length || c.values[row] === to) return d;
+  const old = d.edits?.find((e) => e.row === row && e.column === column);
+  const from = old ? old.from : c.values[row];
+  const rest = (d.edits ?? []).filter((e) => e !== old);
+  const edits = from === to ? rest : [...rest, { row, column, from, to }];
+  return { ...d, columns: d.columns.map((x) => (x === c ? { ...x, values: x.values.map((v, i) => (i === row ? to : v)) } : x)), edits: edits.length ? edits : undefined };
 }

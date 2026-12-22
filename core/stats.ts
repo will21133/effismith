@@ -1,7 +1,7 @@
 // Second-stage statistics: censored (Tobit) and ordinary regression, stochastic frontiers, and the bootstrap of efficiency scores.
-import { dnorm, pnorm, pt, pchisqUpper } from './dist.ts';
+import { dnorm, pnorm, pt, pchisqUpper, qnorm } from './dist.ts';
 import { rng } from './random.ts';
-import { against, scores, type Model, type Unit } from './dea.ts';
+import { scores, type Model, type Unit, repeated } from './dea.ts';
 
 export interface Coefficient {
   name: string;
@@ -378,6 +378,7 @@ export function bootstrap(units: Unit[], q: Model, times: number, seed: number, 
   const mean = ok.reduce((a, b) => a + b, 0) / n;
   const v = ok.reduce((a, b) => a + (b - mean) ** 2, 0) / n;
   const draws: number[][] = units.map(() => []);
+  const again = repeated(units, { ...q, super: false });
   for (let b = 0; b < times; b++) {
     const pickd = Array.from({ length: units.length }, () => ok[Math.floor(rand() * n)]);
     const m = pickd.reduce((a, c) => a + c, 0) / pickd.length;
@@ -392,7 +393,7 @@ export function bootstrap(units: Unit[], q: Model, times: number, seed: number, 
       const f = inp ? star[i] / d[i]! : d[i]! / star[i];
       return inp ? { ...o, x: o.x.map((a) => a * f), b: o.b.map((a) => a * f) } : { ...o, y: o.y.map((a) => a * f) };
     });
-    against(units, ref, { ...q, super: false }).forEach((s, i) => s.eff !== null && draws[i].push(1 / s.eff));
+    again(ref).forEach((s, i) => s !== null && draws[i].push(1 / s));
     progress?.(b + 1);
   }
   return units.map((_, i) => {
@@ -407,4 +408,88 @@ export function bootstrap(units: Unit[], q: Model, times: number, seed: number, 
     const hi = d[i]! - (at(a) - d[i]!);
     return { corrected: 1 / (d[i]! - bias), bias: 1 / (d[i]! - bias) - 1 / d[i]!, lo: 1 / hi, hi: 1 / lo };
   });
+}
+
+export interface Truncated {
+  coef: (Coefficient & { lo: number; hi: number })[];
+  sigma: number;
+  logLik: number;
+  /** Inefficient units used, efficient ones left out */
+  used: number;
+  left: number;
+  times: number;
+  converged: boolean;
+}
+/** Truncated regression with a parametric bootstrap (Simar and Wilson 2007, algorithm 1): only scores below 1 are used. */
+export function truncatedRegression(y: number[], X: number[][], names: string[], times: number, seed: number, level = 0.95): Truncated | null {
+  const use = y.map((_, i) => i).filter((i) => y[i] < 1 - 1e-6);
+  const k = X[0].length;
+  if (use.length < k + 3) return null;
+  const m = Array.from({ length: k }, (_, j) => (j ? use.reduce((s, i) => s + X[i][j], 0) / use.length : 0));
+  const sd = Array.from({ length: k }, (_, j) => (j ? Math.sqrt(use.reduce((s, i) => s + (X[i][j] - m[j]) ** 2, 0) / use.length) || 1 : 1));
+  const Z = use.map((i) => X[i].map((v, j) => (j ? (v - m[j]) / sd[j] : 1)));
+  const fit = (v: number[], start: number[]) => {
+    const f = (p: number[]) => {
+      const s = Math.exp(p[k]);
+      let t = 0;
+      for (let i = 0; i < v.length; i++) {
+        let mu = 0;
+        for (let j = 0; j < k; j++) mu += p[j] * Z[i][j];
+        t += -0.5 * LOG2PI - p[k] - 0.5 * ((v[i] - mu) / s) ** 2 - logPnorm((1 - mu) / s);
+      }
+      return Number.isFinite(t) ? t : -1e300;
+    };
+    const g = (p: number[]) => {
+      const s = Math.exp(p[k]);
+      const out = new Array<number>(k + 1).fill(0);
+      for (let i = 0; i < v.length; i++) {
+        let mu = 0;
+        for (let j = 0; j < k; j++) mu += p[j] * Z[i][j];
+        const e = (v[i] - mu) / s;
+        const a = (1 - mu) / s;
+        const h = mills(a);
+        const d = (e + h) / s;
+        for (let j = 0; j < k; j++) out[j] += d * Z[i][j];
+        out[k] += e * e - 1 + h * a;
+      }
+      return out;
+    };
+    return maximise(f, start, g);
+  };
+  const v = use.map((i) => y[i]);
+  const o = ols(v, Z, names);
+  if (!o) return null;
+  const r = fit(v, [...o.coef.map((c) => c.est), Math.log(o.sigma)]);
+  const s = Math.exp(r.x[k]);
+  const back = (p: number[]) => Array.from({ length: k }, (_, a) => (a ? p[a] / sd[a] : p[0] - p.slice(1, k).reduce((t, q, j) => t + (q * m[j + 1]) / sd[j + 1], 0)));
+  const est = back(r.x);
+  const rand = rng(seed);
+  const draws: number[][] = Array.from({ length: k }, () => []);
+  for (let b = 0; b < times; b++) {
+    const w = Z.map((z) => {
+      const mu = z.reduce((t, q, j) => t + q * r.x[j], 0);
+      // Inverse of the normal distribution cut off at 1
+      const top = pnorm((1 - mu) / s);
+      return mu + s * qnorm(Math.max(1e-12, rand() * top));
+    });
+    const q = fit(w, r.x);
+    if (q.converged) back(q.x).forEach((c, j) => draws[j].push(c));
+  }
+  const a = (1 - level) / 2;
+  return {
+    coef: est.map((e, j) => {
+      const d = [...draws[j]].sort((p, q) => p - q);
+      const mean = d.reduce((p, q) => p + q, 0) / (d.length || 1);
+      const se = d.length > 1 ? Math.sqrt(d.reduce((p, q) => p + (q - mean) ** 2, 0) / (d.length - 1)) : null;
+      const at = (p: number) => d[Math.min(d.length - 1, Math.max(0, Math.round(p * (d.length - 1))))];
+      const below = d.filter((q) => q <= 0).length / (d.length || 1);
+      return { name: names[j], est: e, se, z: se ? e / se : null, p: d.length ? Math.min(1, 2 * Math.max(1 / d.length, Math.min(below, 1 - below))) : null, lo: d.length ? at(a) : NaN, hi: d.length ? at(1 - a) : NaN };
+    }),
+    sigma: s,
+    logLik: r.value,
+    used: use.length,
+    left: y.length - use.length,
+    times: draws[0].length,
+    converged: r.converged,
+  };
 }

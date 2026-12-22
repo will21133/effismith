@@ -209,22 +209,25 @@ const cell = (s: string): CellValue => {
   const t = s.replace('−', '-').replace(/^(-?)\./, '$10.');
   return /^-?\d+(\.\d+)?$/.test(t) ? Number(t) : s;
 };
-const sheet = (t: Table): Sheet => ({ name: t.sheet ?? t.title, rows: [...t.rows.map((r, i) => (i ? r.map((v, j) => (j ? cell(v) : v)) : r)), ...(t.note ? [[], [t.note]] : [])] });
+const sheet = (t: Table): Sheet => ({ name: t.sheet ?? t.title, rows: [...(t.data ? (t.data.length === t.rows.length ? t.data : [t.rows[0], ...t.data]) : t.rows).map((r, i) => (i ? r.map((v, j) => (j && typeof v === 'string' ? cell(v) : v)) : r)), ...(t.note ? [[], [t.note]] : [])] });
 
 /** Everything that can be computed for a project; parts that do not apply are left out. */
 export function everything(p: Project) {
   const pre = prepare(p);
   const e = efficiency(p, pre);
-  const maybe = <T,>(on: boolean, f: () => T): T | null => {
+  const skipped: { en: string; zh: string }[] = [];
+  const maybe = <T,>(on: boolean, en: string, zh: string, f: () => T): T | null => {
     if (!on) return null;
     try {
       return f();
     } catch (err) {
-      if (err instanceof UserError) return null;
-      throw err;
+      if (!(err instanceof UserError)) throw err;
+      // Said, not hidden
+      skipped.push({ en: `${en}: ${err.message}`, zh: `${zh}：${err.zh ?? err.message}` });
+      return null;
     }
   };
-  return { e, m: maybe(pre.periods.length > 1, () => productivity(p, pre)), x: maybe(p.roles.env.length > 0, () => explain(p, pre)), s: maybe(p.roles.env.length > 0, () => threeStage(p, pre)) };
+  return { e, m: maybe(pre.periods.length > 1, 'Productivity over time', '生产率变化', () => productivity(p, pre)), x: maybe(p.roles.env.length > 0, 'Regression', '回归', () => explain(p, pre)), s: maybe(p.roles.env.length > 0, 'Three-stage DEA', '三阶段 DEA', () => threeStage(p, pre)), skipped };
 }
 export function allTables(p: Project, r: ReturnType<typeof everything>, lang: Lang): Table[] {
   return [scoreTable(p, r.e, lang), ...(r.e.summary.length > 1 ? [summaryTable(p, r.e, lang)] : []), targetTable(p, r.e, lang), ...(r.m ? productivityTables(p, r.m, lang) : []), ...(r.x ? [explainTable(p, r.x, lang)] : []), ...(r.s ? threeStageTables(p, r.s, lang) : [])];

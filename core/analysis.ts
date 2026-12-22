@@ -1,7 +1,7 @@
 // From a project to results: checks of the data, efficiency, change over time, explanations and three-stage DEA.
 import { UserError, type Options, type Project } from './model.ts';
 import { geomean, malmquist, scaleEfficiency, scores, type Change, type Model, type Scale, type Score, type Unit } from './dea.ts';
-import { bootstrap, ols, stochasticFrontier, tobit, type Boot, type Frontier, type Ols, type Tobit } from './stats.ts';
+import { bootstrap, ols, stochasticFrontier, tobit, truncatedRegression, type Boot, type Frontier, type Ols, type Tobit, type Truncated } from './stats.ts';
 
 export interface Note {
   level: 'warn' | 'info';
@@ -67,16 +67,18 @@ export function prepare(p: Project): Prepared {
   }
   if (rows.length < 3) throw new UserError('At least three units with complete numbers are needed.', '至少需要三个数据完整的单元。');
   const noInput = rows.filter((r) => r.q.x.every((v) => v === 0));
-  if (noInput.length) throw new UserError(`${list(noInput.map((r) => r.unit))}: all inputs are zero.`, `${list(noInput.map((r) => r.unit))} 的所有投入都为 0。`);
+  const which = (l: Row[]) => list(l.map((r) => `${r.unit}${r.period ? ` ${r.period}` : ''} (row ${r.row + 1})`));
+  const whichZh = (l: Row[]) => list(l.map((r) => `${r.unit}${r.period ? ` ${r.period}` : ''}（第 ${r.row + 1} 行）`));
+  if (noInput.length) throw new UserError(`${which(noInput)}: all inputs are zero, so nothing can be compared. Correct the values or leave the row out.`, `${whichZh(noInput)} 的所有投入都为 0，无法比较。请更正数值或剔除该行。`);
   const noOut = rows.filter((r) => r.q.y.every((v) => v === 0));
-  if (noOut.length) throw new UserError(`${list(noOut.map((r) => r.unit))}: all outputs are zero.`, `${list(noOut.map((r) => r.unit))} 的所有产出都为 0。`);
+  if (noOut.length) throw new UserError(`${which(noOut)}: all outputs are zero, so nothing can be compared. Correct the values or leave the row out.`, `${whichZh(noOut)} 的所有产出都为 0，无法比较。请更正数值或剔除该行。`);
   const periods = [...new Set(rows.map((r) => r.period))].sort((a, b) => (Number.isFinite(Number(a)) && Number.isFinite(Number(b)) ? Number(a) - Number(b) : a.localeCompare(b)));
   // The same unit twice in a period
-  const seen = new Map<string, number>();
-  for (const r of rows) seen.set(`${r.period}\u0000${r.unit}`, (seen.get(`${r.period}\u0000${r.unit}`) ?? 0) + 1);
-  const twice = [...seen].filter(([, c]) => c > 1).map(([k]) => k.split('\u0000')[1]);
-  if (twice.length) notes.push({ level: 'warn', code: 'twice', en: `${list([...new Set(twice)])} ${twice.length > 1 ? 'appear' : 'appears'} more than once${times ? ' in the same period' : ''}.${times ? '' : ' If the rows are years, choose the period column.'}`, zh: `${list([...new Set(twice)])} ${times ? '在同一时期' : ''}出现了不止一次。${times ? '' : '如果各行是不同年份，请指定时期列。'}` });
-  if (dropped.length) notes.push({ level: 'warn', code: 'dropped', en: `${dropped.length} row${dropped.length > 1 ? 's were' : ' was'} left out because a number is missing (row ${list(dropped.map((i) => String(i + 1)))}).`, zh: `有 ${dropped.length} 行因缺少数值未使用（第 ${list(dropped.map((i) => String(i + 1)))} 行）。` });
+  const seen = new Map<string, Row[]>();
+  for (const r of rows) seen.set(`${r.period}\u0000${r.unit}`, [...(seen.get(`${r.period}\u0000${r.unit}`) ?? []), r]);
+  const twice = [...seen.values()].filter((l) => l.length > 1);
+  if (twice.length) notes.push({ level: 'warn', code: 'twice', en: `More than one row for ${list(twice.map((l) => `${l[0].unit}${times ? ` ${l[0].period}` : ''} (rows ${l.map((r) => r.row + 1).join(' and ')})`))}.${times ? ' Leave the superfluous row out.' : ' If the rows are years, choose the period column.'}`, zh: `${list(twice.map((l) => `${l[0].unit}${times ? ` ${l[0].period}` : ''}（第 ${l.map((r) => r.row + 1).join('、')} 行）`))} 有不止一行数据。${times ? '请剔除多余的行。' : '如果各行是不同年份，请指定时期列。'}` });
+  if (dropped.length) notes.push({ level: 'warn', code: 'dropped', en: `${dropped.length} row${dropped.length > 1 ? 's were' : ' was'} left out because a number is missing (${list(dropped.map((i) => `row ${i + 1}${names?.[i] ? `, ${names[i]}${times?.[i] ? ` ${times[i]}` : ''}` : ''}`))}).`, zh: `有 ${dropped.length} 行因缺少数值未使用（${list(dropped.map((i) => `第 ${i + 1} 行${names?.[i] ? `，${names[i]}${times?.[i] ? ` ${times[i]}` : ''}` : ''}`))}）。` });
   // A value in the wrong unit or with a slipped decimal point moves the whole frontier
   const mid = (v: number[]) => { const s = [...v].sort((a, b) => a - b); return s.length % 2 ? s[s.length >> 1] : (s[(s.length >> 1) - 1] + s[s.length >> 1]) / 2; };
   const odd: string[] = [];
@@ -186,6 +188,7 @@ export function efficiency(p: Project, pre = prepare(p), progress?: (done: numbe
   if (fail.length) notes.push({ level: 'warn', code: 'infeasible', en: `No super-efficiency score exists for ${list(fail.map((r) => r.unit))}: with these returns to scale no combination of the others can match ${fail.length > 1 ? 'them' : 'it'}. Report this, or use constant returns to scale or SBM.`, zh: `${list(fail.map((r) => r.unit))} 没有超效率值：在当前规模报酬假设下，其他单元的任何组合都达不到它的水平。请在文中说明，或改用规模报酬不变或 SBM。` });
   const all = results.filter(isEfficient).length;
   if (!o.super && results.length >= 6 && all / results.length > 0.5) notes.push({ level: 'warn', code: 'many', en: `${all} of ${results.length} scores are 1: the model hardly separates the units. Use fewer indicators, or super-efficiency to rank the efficient ones.`, zh: `${results.length} 个得分中有 ${all} 个为 1，模型几乎分不出高低。可以减少指标，或用超效率给有效单元排名。` });
+  if (o.bootstrap && o.super && o.measure === 'radial') notes.push({ level: 'info', code: 'superboot', en: 'The bias-corrected scores and intervals refer to the ordinary score (at most 1), not to the super-efficiency score.', zh: '偏差校正得分和区间针对普通效率得分（不超过 1），不是超效率得分。' });
   if (o.bootstrap && o.measure === 'sbm') notes.push({ level: 'info', code: 'noboot', en: 'Bootstrap intervals are available for the proportional model only.', zh: '自助法区间只适用于径向模型。' });
   const summary = (pre.periods.length > 1 ? pre.periods : [pre.periods[0]]).map((t) => {
     const g = results.filter((r) => r.period === t);
@@ -197,6 +200,8 @@ export function efficiency(p: Project, pre = prepare(p), progress?: (done: numbe
 
 export interface Productivity {
   units: string[];
+  /** Units left out because a period is missing */
+  gone: string[];
   periods: string[];
   changes: Change[];
   byPeriod: { from: string; to: string; m: number | null; ec: number | null; tc: number | null; pec: number | null; sec: number | null }[];
@@ -226,6 +231,7 @@ export function productivity(p: Project, pre = prepare(p)): Productivity {
   if (bad.length) notes.push({ level: 'warn', code: 'undefined', en: `${bad.length} index value${bad.length > 1 ? 's' : ''} could not be computed.`, zh: `有 ${bad.length} 个指数值无法计算。` });
   return {
     units,
+    gone,
     periods: pre.periods,
     changes,
     byPeriod: pre.periods.slice(1).map((to, t) => ({ from: pre.periods[t], to, ...parts(changes.filter((c) => c.t === t)) })),
@@ -239,6 +245,7 @@ export interface Explained {
   method: Options['second'];
   tobit?: Tobit;
   ols?: Ols;
+  truncated?: Truncated;
   n: number;
   notes: Note[];
 }
@@ -262,6 +269,12 @@ export function explain(p: Project, pre = prepare(p), e = efficiency({ ...p, opt
     if (!r) throw new UserError('The environmental variables are redundant (one follows from the others), or there are too few rows.', '环境变量之间存在完全共线，或行数太少。');
     return { method: 'ols', ols: r, n: use.length, notes };
   }
+  if (p.options.second === 'truncated') {
+    if (p.options.super) throw new UserError('The truncated regression needs ordinary scores: switch super-efficiency off.', '截断回归需要普通效率得分：请关闭超效率。');
+    const q = truncatedRegression(y, X, names, 1000, p.options.seed);
+    if (!q) throw new UserError('There are too few inefficient units for a truncated regression, or the variables are redundant.', '无效单元太少，无法做截断回归；或变量之间完全共线。');
+    return { method: 'truncated', truncated: q, n: use.length, notes: notes.filter((k) => k.code !== 'dependent') };
+  }
   const r = tobit(y, X, names, cap ? { high: 1 } : {});
   if (!r) throw new UserError('The environmental variables are redundant (one follows from the others), or there are too few rows.', '环境变量之间存在完全共线，或行数太少。');
   if (!r.converged) notes.push({ level: 'warn', code: 'nonconverged', en: 'The estimation did not settle completely; check the variables for extreme values.', zh: '估计没有完全收敛，请检查变量是否有极端值。' });
@@ -273,6 +286,8 @@ export interface ThreeStage {
   sfa: { period: string; input: string; fit: Frontier | null }[];
   before: UnitResult[];
   after: UnitResult[];
+  /** Largest relative change of an input by the adjustment; near zero: the method had nothing to work with */
+  moved: number;
   /** Adjusted inputs by row */
   adjusted: Map<number, number[]>;
   notes: Note[];
@@ -314,5 +329,6 @@ export function threeStage(p: Project, pre = prepare(p)): ThreeStage {
   if (weak.length) notes.push({ level: 'warn', code: 'nosfa', en: `The one-sided test finds no inefficiency term for ${list(weak.map((s) => [s.input, s.period].filter(Boolean).join(' ')))}: there an ordinary regression would do, and the adjustment rests on weak ground.`, zh: `${list(weak.map((s) => [s.input, s.period].filter(Boolean).join(' ')))} 的单边检验没有发现管理无效率项：这里用普通回归即可，调整的依据较弱。` });
   const pre3 = { ...pre1, rows: rows.map((r) => ({ ...r, q: { ...r.q, x: adjusted.get(r.row)! } })) };
   const after = efficiency(q, pre3);
-  return { sfa, before: before.results, after: after.results, adjusted, notes: [...pre.notes.filter((n) => n.code !== 'zeros'), ...notes] };
+  const moved = Math.max(...rows.flatMap((r) => r.q.x.map((v, i) => (v ? Math.abs(adjusted.get(r.row)![i] / v - 1) : 0))));
+  return { sfa, before: before.results, after: after.results, adjusted, moved, notes: [...pre.notes.filter((n) => n.code !== 'zeros'), ...notes] };
 }

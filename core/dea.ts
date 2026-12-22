@@ -57,11 +57,12 @@ function returns(R: Rows, rts: Rts, row: number) {
 }
 
 /** Efficiency of `o` against the technology spanned by `ref`; `skip` leaves one reference unit out. */
-export function evaluate(o: Unit, ref: Unit[], q: Model, skip = -1): Score {
-  return q.measure === 'radial' ? radial(o, ref, q, skip) : q.super ? superSbm(o, ref, q, skip) : sbm(o, ref, q, skip);
+/** `quick`: only the score, without slacks and targets. */
+export function evaluate(o: Unit, ref: Unit[], q: Model, skip = -1, quick = false): Score {
+  return q.measure === 'radial' ? radial(o, ref, q, skip, quick) : q.super ? superSbm(o, ref, q, skip) : sbm(o, ref, q, skip);
 }
 
-function radial(o: Unit, ref: Unit[], q: Model, skip: number): Score {
+function radial(o: Unit, ref: Unit[], q: Model, skip: number, quick: boolean, memo?: { basis?: number[] }): Score {
   const { rts } = q;
   const inp = q.orientation !== 'out';
   // Undesirable outputs count as inputs here: less of them is better
@@ -82,7 +83,9 @@ function radial(o: Unit, ref: Unit[], q: Model, skip: number): Score {
     if (theta === null) {
       const t = inp ? R.add(xo.map((v, i) => [i, -v]), 1) : R.add(o.y.map((v, r) => [m + r, -v]), -1);
       const b = inp ? [...zero(m), ...o.y, ...one] : [...xo, ...zero(s), ...one];
-      return { r: solveLP({ cols: R.cols, c: R.c, b }), l, sx, sy, t };
+      const r = solveLP({ cols: R.cols, c: R.c, b }, memo?.basis);
+      if (memo) memo.basis = r.basis;
+      return { r, l, sx, sy, t };
     }
     const b = inp ? [...xo.map((v) => v * theta), ...o.y, ...one] : [...xo, ...o.y.map((v) => v * theta), ...one];
     return { r: solveLP({ cols: R.cols, c: R.c, b }), l, sx, sy, t: -1 };
@@ -91,6 +94,7 @@ function radial(o: Unit, ref: Unit[], q: Model, skip: number): Score {
   if (first.r.status !== 'optimal') return none(o);
   const th = first.r.x[first.t];
   if (!(th > 0)) return none(o);
+  if (quick) return { ...none(o), eff: Math.abs((inp ? th : 1 / th) - 1) < 1e-8 ? 1 : inp ? th : 1 / th };
   // Second stage: with θ fixed, the largest total slack. A hair of room keeps rounding from making it infeasible
   let use = build(inp ? th * (1 + 1e-10) : th * (1 - 1e-10));
   if (use.r.status !== 'optimal') use = { ...first, t: -1 };
@@ -199,6 +203,12 @@ function superSbm(o: Unit, ref: Unit[], q: Model, skip: number): Score {
   };
 }
 
+/** Scores against many similar sets of references (bootstrap): each search starts from the last solution of the same unit. */
+export function repeated(units: Unit[], q: Model): (ref: Unit[]) => (number | null)[] {
+  const memo = units.map(() => ({}));
+  return (ref) => units.map((o, i) => radial(o, ref, q, -1, true, memo[i]).eff);
+}
+
 /** Scores of all units. A unit found inefficient is never needed as a reference again, which saves most of the work. */
 export function scores(units: Unit[], q: Model): Score[] {
   if (q.super) {
@@ -209,11 +219,11 @@ export function scores(units: Unit[], q: Model): Score[] {
   return against(units, units, q, true);
 }
 /** Scores of `units` against the technology of `ref`. */
-export function against(units: Unit[], ref: Unit[], q: Model, own = false): Score[] {
+export function against(units: Unit[], ref: Unit[], q: Model, own = false, quick = false): Score[] {
   let keep = ref.map((_, j) => j);
   if (!own && units.length > 3) keep = frontier(ref, q);
   return units.map((o, i) => {
-    const s = evaluate(o, keep.map((j) => ref[j]), q);
+    const s = evaluate(o, keep.map((j) => ref[j]), q, -1, quick);
     const r = { ...s, peers: s.peers.map((p) => ({ j: keep[p.j], w: p.w })) };
     if (own && s.eff !== null && s.eff < 1 - 1e-6) keep = keep.filter((j) => j !== i);
     return r;
@@ -221,14 +231,15 @@ export function against(units: Unit[], ref: Unit[], q: Model, own = false): Scor
 }
 /** Units that can define the frontier. */
 export const frontier = (ref: Unit[], q: Model): number[] => {
-  const s = against(ref, ref, { ...q, super: false }, true);
+  const s = against(ref, ref, { ...q, super: false }, true, true);
   return ref.map((_, j) => j).filter((j) => s[j].eff === null || s[j].eff! >= 1 - 1e-6);
 };
 
 export type Scale = 'constant' | 'increasing' | 'decreasing';
 /** Technical efficiency split into pure technical and scale efficiency, and the nature of returns to scale. */
 export function scaleEfficiency(units: Unit[], q: Pick<Model, 'measure' | 'orientation'>): { crs: number | null; vrs: number | null; scale: number | null; rts: Scale | null }[] {
-  const run = (rts: Rts) => scores(units, { ...q, rts });
+  // Always from ordinary scores: with super-efficiency the ratio would mean nothing
+  const run = (rts: Rts) => against(units, units, { measure: q.measure, orientation: q.orientation, rts }, true, true).map((s) => s);
   const [c, v, d] = [run('crs'), run('vrs'), run('nirs')];
   return units.map((_, i) => {
     const [a, b, e] = [c[i].eff, v[i].eff, d[i].eff];
@@ -256,7 +267,7 @@ export interface Change {
 export function malmquist(panel: Unit[][], q: Pick<Model, 'measure' | 'orientation'>, kind: 'adjacent' | 'global'): Change[] {
   const all = panel.flat();
   const n = panel[0].length;
-  const run = (units: Unit[], ref: Unit[], rts: Rts) => against(units, ref, { ...q, rts }, units === ref).map((s) => s.eff);
+  const run = (units: Unit[], ref: Unit[], rts: Rts) => against(units, ref, { measure: q.measure, orientation: q.orientation, rts }, units === ref, true).map((s) => s.eff);
   const wide = kind === 'global' ? run(all, all, 'crs') : null;
   const own = panel.map((p, t) => {
     const c = run(p, p, 'crs');
