@@ -172,3 +172,39 @@ test('numbers with commas: thousands, decimals and what cannot be told', () => {
   assert.deepEqual(col(['3,5', '4', '2,25']), [3.5, 4, 2.25]);
   assert.deepEqual(col(['3,5', '4']), [3.5, 4]);
 });
+
+test('European numbers, targets of units above 1, whole units drawn in the truncated regression, references', async () => {
+  const { importTable } = await import('../app/importers.ts');
+  const { applyChange, emptyProject } = await import('../core/model.ts');
+  const { efficiency, explain, threeStage } = await import('../core/analysis.ts');
+  const { reportText, references, rScript } = await import('../core/report.ts');
+  const { everything } = await import('../app/exporters.ts');
+  const col = (t: string) => importTable('x.csv', Buffer.from(t))[1].values;
+  assert.deepEqual(col('a;b\nx;1.234,5\ny;2,5\nz;1.200\nw;987'), [1234.5, 2.5, 1200, 987]);
+  assert.deepEqual(col('a;b\nx;2,5\ny;3,1\nz;4'), [2.5, 3.1, 4]);
+  // Ten units over three years, with an effect of the environment
+  const rows = Array.from({ length: 30 }, (_, i) => { const u = i % 10; const t = Math.floor(i / 10); const x = 10 + 3 * u + t; return ['U' + u, 2020 + t, x, 5 + ((7 * u) % 4) + t, x * (0.5 + 0.045 * ((u * 7) % 10)) + 0.3 * ((i * 5) % 4), 3 + ((u * 3) % 5), ((u * 7) % 10) + 0.1 * t]; });
+  const data = { source: 'x.csv', columns: ['unit', 'year', 'staff', 'cost', 'sales', 'waste', 'dens'].map((name, j) => ({ name, values: rows.map((r) => r[j]) })) };
+  const p = applyChange(emptyProject('T'), { data, roles: { unit: 'unit', period: 'year', inputs: ['staff', 'cost'], outputs: ['sales'], bads: ['waste'], env: ['dens'] }, options: { frontier: 'pooled', second: 'truncated' } } as any).project;
+  const one = explain(p);
+  assert.equal(one.clusters, 10);
+  const free = explain({ ...p, options: { ...p.options, cluster: false } });
+  assert.equal(free.clusters, undefined);
+  assert.ok(Math.abs(one.truncated!.coef[1].est - free.truncated!.coef[1].est) < 1e-9);
+  assert.notEqual(one.truncated!.coef[1].se, free.truncated!.coef[1].se);
+  const q = { ...p, options: { ...p.options, super: true, second: 'tobit' as const } };
+  const e = efficiency(q);
+  const top = e.results.filter((r) => r.eff !== null && r.eff > 1 + 1e-6);
+  assert.ok(top.length > 0);
+  for (const r of top) {
+    assert.deepEqual(r.score.target.x, [rows[r.row][2], rows[r.row][3]]);
+    assert.deepEqual(r.peers, []);
+  }
+  assert.ok(threeStage(p).notes.some((n) => n.code === 'badsthree'));
+  const all = everything(q);
+  assert.match(reportText(q, all, 'en'), /The lowest scores in 2022 were those of/);
+  const refs = references(q, all).join('\n');
+  assert.match(refs, /Andersen[\s\S]*Banker[\s\S]*Charnes[\s\S]*Tobin/);
+  assert.ok(!/Chung|Tone/.test(refs));
+  assert.match(rScript(q), /read\.csv2/);
+});

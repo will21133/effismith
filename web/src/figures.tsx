@@ -13,8 +13,10 @@ const REST = '#9cc7c2';
 /** Scores of one period, best first. */
 export function ScoreBars({ list }: { list: UnitResult[] }) {
   const l = [...list].filter((r) => r.eff !== null).sort((a, b) => b.eff! - a.eff!);
-  const max = Math.max(1, ...l.map((r) => r.boot?.hi ?? r.eff!));
-  return <Bars label={L('Efficiency score', '效率得分')} max={max} line={max > 1.001 ? 1 : undefined} bars={l.map((r) => ({ name: r.unit, v: r.eff!, text: num(r.eff), color: r.eff! >= 1 - 1e-6 ? EFF : REST, ...(r.boot ? { lo: r.boot.lo, hi: r.boot.hi } : {}) }))} />;
+  // The intervals belong to the ordinary scores, not to scores above 1
+  const above = l.some((r) => r.eff! > 1 + 1e-6);
+  const max = Math.max(1, ...l.map((r) => Math.max(r.eff!, above ? 0 : (r.boot?.hi ?? 0))));
+  return <Bars label={L('Efficiency score', '效率得分')} max={max} line={max > 1.001 ? 1 : undefined} bars={l.map((r) => ({ name: r.unit, v: r.eff!, text: num(r.eff), color: r.eff! >= 1 - 1e-6 ? EFF : REST, ...(r.boot && !above ? { lo: r.boot.lo, hi: r.boot.hi } : {}) }))} />;
 }
 
 /** Average efficiency over the periods. */

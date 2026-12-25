@@ -136,10 +136,13 @@ const toNumber = (s: string): number | null => {
   return Number(t);
 };
 
+const EUROPEAN = /^\s*-?(\d+|[1-9]\d{0,2}(\.\d{3})+)(,\d+)?\s*$/;
 const GROUPS = /^\s*-?[1-9]\d{0,2}(,\d{3})+(\.\d+)?\s*$/;
 /** 1,200 can mean 1200 or 1.2. `english`: the file separates its cells with commas (or is Excel), so a comma inside a number groups thousands. */
-function commaMeans(filled: string[], english: boolean): 'thousands' | 'decimal' | null {
+function commaMeans(filled: string[], english: boolean): 'thousands' | 'decimal' | 'european' | null {
   const c = filled.filter((x) => x.includes(','));
+  // 1.234,5: points group thousands and the comma is the decimal sign
+  if (c.some((x) => /^\s*-?[1-9]\d{0,2}(\.\d{3})+,\d+\s*$/.test(x)) && filled.every((x) => EUROPEAN.test(x))) return 'european';
   if (!c.length) return null;
   const plain = filled.filter((x) => !x.includes(','));
   if (c.every((x) => GROUPS.test(x)) && plain.every((x) => /^\s*-?\d*\.?\d+\s*$/.test(x))) {
@@ -165,7 +168,7 @@ export function columnsOf(rows: string[][], english = false): Column[] {
     used.add(name);
     const filled = cells.filter((c) => !MISSING.has(c.trim().toLowerCase()));
     const comma = commaMeans(filled.filter((c) => /^[\s\d.,+\-eE]+$/.test(c)), english);
-    const plain = (c: string) => (comma === 'decimal' ? c.replace(',', '.') : comma === 'thousands' ? c.replace(/,/g, '') : c);
+    const plain = (c: string) => (comma === 'european' ? c.replace(/\./g, '').replace(',', '.') : comma === 'decimal' ? c.replace(',', '.') : comma === 'thousands' ? c.replace(/,/g, '') : c);
     const nums = filled.map((c) => toNumber(plain(c)));
     // A stray word in a column of numbers does not turn all of them into text: it stays where it is, to be corrected
     const odd = nums.filter((v) => v === null).length;

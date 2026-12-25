@@ -59,8 +59,13 @@ function Loaded({ s, onClose }: { s: ProjectState; onClose: () => void }) {
     };
   }, [s]);
   const apply = useCallback((c: Change, label = '', merge?: string) => s.apply(c, label, merge), [s]);
+  const busy = useRef(false);
   const exportFile = useCallback(
     async (kind: string) => {
+      if (busy.current) return toast(L('The last export is still being written.', '上一个导出还没有完成。'));
+      busy.current = true;
+      // Intervals and long tables can take a while: say so instead of leaving the button dead
+      const slow = setTimeout(() => toast(L('Writing the file. With bootstrap intervals this can take half a minute.', '正在生成文件。含自助法区间时可能需要半分钟。')), 1200);
       try {
         let figures;
         if (kind === 'docx') {
@@ -71,6 +76,9 @@ function Loaded({ s, onClose }: { s: ProjectState; onClose: () => void }) {
         savedToast(await api.export(s.id, { kind, lang: getLang(), figures }));
       } catch (e) {
         toast(errText(e), 'error');
+      } finally {
+        clearTimeout(slow);
+        busy.current = false;
       }
     },
     [s],

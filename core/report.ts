@@ -101,7 +101,7 @@ export function targetTable(p: Project, e: Efficiency, lang: Lang): Table {
     part: 'scores',
     sheet: zh ? '目标值' : 'Targets',
     rows: [[p.roles.unit ?? (zh ? '单元' : 'Unit'), zh ? '得分' : 'Score', ...inputs.map((c) => `${c} (${zh ? '投入' : 'in'})`), ...outputs.map((c) => `${c} (${zh ? '产出' : 'out'})`), ...bads.map((c) => `${c} (${zh ? '非期望' : 'undesirable'})`), zh ? '参考单元（权重）' : 'Reference units (weight)'], ...rows],
-    note: zh ? '目标值：达到有效时的数值；括号内为相对现值的变化。' : 'Target: the value at which the unit would be efficient; in brackets the change from the present value.',
+    note: (zh ? '目标值：达到有效时的数值；括号内为相对现值的变化。' : 'Target: the value at which the unit would be efficient; in brackets the change from the present value.') + (p.options.super ? (zh ? '得分高于 1 的单元已经有效，目标值即现值。' : ' Units above 1 are efficient already: their targets are their present values.') : ''),
   };
 }
 /** With the directional distance function and undesirable outputs the index is named after Luenberger as well. */
@@ -136,8 +136,8 @@ export function explainTable(p: Project, x: Explained, lang: Lang): Table {
     ? `${zh ? `，其中 ${t.censored.high} 个在上限 1 处截尾` : `, ${t.censored.high} of them censored at 1`}; σ = ${sig(t.sigma, 3)}; log L = ${num(t.logLik, 2)}${t.lr !== null ? `; LR χ²(${c.length - 1}) = ${num(t.lr, 2)}, ${pEq(t.lrP)}` : ''}`
     : q
       ? zh
-        ? `，使用其中 ${q.used} 个无效单元（得分小于 1）；σ = ${sig(q.sigma, 3)}；标准误、区间和 p 值来自 ${q.times} 次参数自助法（Simar 和 Wilson，2007，算法 1）`
-        : `; ${q.used} inefficient observations (score below 1) used; σ = ${sig(q.sigma, 3)}; standard errors, intervals and p values from ${q.times} parametric bootstrap samples (Simar and Wilson, 2007, algorithm 1)`
+        ? `，使用其中 ${q.used} 个无效单元（得分小于 1）；σ = ${sig(q.sigma, 3)}；标准误、区间和 p 值来自 ${q.times} 次${x.clusters ? '按单元整体重抽样的自助法' : '参数自助法（Simar 和 Wilson，2007，算法 1）'}`
+        : `; ${q.used} inefficient observations (score below 1) used; σ = ${sig(q.sigma, 3)}; standard errors, intervals and p values from ${q.times} ${x.clusters ? 'bootstrap samples of whole units' : 'parametric bootstrap samples (Simar and Wilson, 2007, algorithm 1)'}`
       : `; R² = ${num(x.ols!.r2)}`;
   return {
     title: zh ? `效率的影响因素（${name}回归）` : `What goes with efficiency (${name} regression)`,
@@ -266,6 +266,23 @@ export function reportParts(p: Project, r: Results, lang: Lang): { part: Part; t
       `平均得分为 ${num(avg)}；${e.results.length} 个${many ? '观测' : '单元'}中有 ${eff.length} 个${p.options.super ? `有效（得分不低于 1${beyond ? `，其中 ${beyond} 个没有超效率值` : ''}）` : '得分等于 1'}${names ? `（${nameList(eff.map((x) => x.unit), zh, 12)}）` : ''}，最低的是${N(who(low, many))}（${num(low.eff)}）。综合技术效率均值为 ${num(mc)}，等于纯技术效率（均值 ${num(mv)}）与规模效率（均值 ${num(ms)}）的乘积。${even ? '两部分对无效率的影响大致相当。' : mv < ms ? '纯技术效率较低，说明无效率更多来自资源的使用，而不是规模。' : '规模效率较低，说明无效率更多来自规模，而不是资源的使用。'}规模报酬递增、不变和递减的${many ? '观测' : '单元'}分别有 ${share('increasing')}、${share('constant')} 和 ${share('decreasing')} 个。`,
     ),
   );
+  // What the weakest would have to change
+  const lastOne = e.summary[periods - 1].period;
+  const weak = scoresOf.filter((x) => x.period === lastOne && x.eff! < 0.995).sort((a, b) => a.eff! - b.eff!).slice(0, 3);
+  if (weak.length) {
+    const w = weak[0];
+    const val = (c: string) => p.data!.columns.find((x) => x.name === c)!.values[w.row] as number;
+    const gaps = [...inputs.map((c, i) => ({ c, t: w.score.target.x[i] })), ...outputs.map((c, i) => ({ c, t: w.score.target.y[i] })), ...bads.map((c, i) => ({ c, t: w.score.target.b[i] }))].map((x) => ({ c: x.c, d: val(x.c) ? x.t / val(x.c) - 1 : 0 })).filter((x) => Number.isFinite(x.d) && Math.abs(x.d) >= 0.005).sort((a, b) => Math.abs(b.d) - Math.abs(a.d)).slice(0, 3);
+    const refs = w.peers.filter((q) => q.unit !== w.unit || q.period !== w.period).slice(0, 3).map((q) => who(q, many && p.options.frontier === 'pooled'));
+    const way = (x: { d: number }) => `${Math.abs(100 * x.d).toFixed(0)}%`;
+    if (gaps.length)
+      out.push(
+        T(
+          `The lowest scores${many ? ` in ${lastOne}` : ''} were those of ${weak.map((x) => `${x.unit} (${num(x.eff)})`).join(', ')}. To be efficient in this model, ${w.unit} would need ${gaps.map((x) => `${way(x)} ${x.d < 0 ? 'less' : 'more'} ${x.c}`).join(', ')}${refs.length ? `; the units it is compared with are ${refs.join(', ')}` : ''}.`,
+          `${many ? `${lastOne} 年`.replace(/^(\D.*) 年$/, '$1') : ''}得分最低的是${weak.map((x) => `${N(x.unit)}（${num(x.eff)}）`).join('、')}。按此模型，${N(w.unit)}要达到有效，需要${gaps.map((x) => `${N(x.c)}${x.d < 0 ? '减少' : '增加'} ${way(x)}`).join('、')}${refs.length ? `；它的参考单元是${refs.map(N).join('、')}` : ''}。`,
+        ),
+      );
+  }
   if (e.results.some((x) => x.boot)) {
     const b = e.results.filter((x) => x.boot);
     const bc = b.reduce((a, x) => a + x.boot!.corrected, 0) / b.length;
@@ -275,7 +292,7 @@ export function reportParts(p: Project, r: Results, lang: Lang): { part: Part; t
   if (r.m) {
     part = 'time';
     const t = r.m.total;
-    const pct = (v: number | null) => (v === null ? '–' : `${v >= 1 ? '+' : '−'}${Math.abs((v - 1) * 100).toFixed(1)}%`);
+    const pct = (v: number | null) => (v === null ? '–' : Math.abs(v - 1) < 0.0005 ? '0.0%' : `${v >= 1 ? '+' : '−'}${Math.abs((v - 1) * 100).toFixed(1)}%`);
     const up = (v: number | null) => (v === null ? '–' : `${v >= 1 ? T('rose by', '提高') : T('fell by', '下降')} ${Math.abs((v - 1) * 100).toFixed(1)}%`);
     const lost = r.m.changes.filter((x) => x.m === null).length;
     const best = [...r.m.byUnit].filter((x) => x.m !== null && x.n === r.m!.byPeriod.length).sort((a, b) => b.m! - a.m!);
@@ -299,10 +316,10 @@ export function reportParts(p: Project, r: Results, lang: Lang): { part: Part; t
     const co = coefOf(r.x).slice(1);
     const on = co.filter((q) => q.p !== null && q.p < 0.05);
     const off = co.filter((q) => !on.includes(q));
-    const kind = r.x.tobit ? T('A Tobit regression', 'Tobit 回归') : r.x.truncated ? T('A truncated regression', `对 ${r.x.truncated.used} 个无效观测所做的截断回归（Simar 和 Wilson，2007；自助法 ${r.x.truncated.times} 次）`) : T('A linear regression', '线性回归');
+    const kind = r.x.tobit ? T('A Tobit regression', 'Tobit 回归') : r.x.truncated ? T('A truncated regression', `对 ${r.x.truncated.used} 个无效观测所做的截断回归（Simar 和 Wilson，2007；${r.x.clusters ? '按单元重抽样的' : ''}自助法 ${r.x.truncated.times} 次）`) : T('A linear regression', '线性回归');
     out.push(
       T(
-        `${kind} of the scores${r.x.truncated ? ` on the ${r.x.truncated.used} inefficient observations (Simar and Wilson, 2007; ${r.x.truncated.times} bootstrap samples)` : ''} was fitted: ${on.length ? on.map((q) => `${q.name} went with ${q.est > 0 ? 'higher' : 'lower'} efficiency (b = ${sig(q.est, 3)}, ${pEq(q.p)})`).join('; ') : 'none of the circumstances examined was significantly related to efficiency'}${on.length && off.length ? `; ${off.map((q) => `${q.name} (${pEq(q.p)})`).join(', ')} ${off.length > 1 ? 'were' : 'was'} not significant` : ''}. These are associations, not proof of a cause.${r.x.clusters && !r.x.truncated ? ` Standard errors are clustered by unit (${r.x.clusters} units, ${r.x.n} observations).` : ''}${r.x.notes.some((q) => q.code === 'repeat') ? ` The ${r.x.n} observations are repeated years of the same units, which this method treats as independent; its standard errors are probably too small.` : ''}${r.x.truncated ? '' : ' The scores share a frontier and are not independent, so the standard errors are approximate.'}`,
+        `${kind} of the scores${r.x.truncated ? ` on the ${r.x.truncated.used} inefficient observations (Simar and Wilson, 2007; ${r.x.truncated.times} bootstrap samples${r.x.clusters ? ' of whole units' : ''})` : ''} was fitted: ${on.length ? on.map((q) => `${q.name} went with ${q.est > 0 ? 'higher' : 'lower'} efficiency (b = ${sig(q.est, 3)}, ${pEq(q.p)})`).join('; ') : 'none of the circumstances examined was significantly related to efficiency'}${on.length && off.length ? `; ${off.map((q) => `${q.name} (${pEq(q.p)})`).join(', ')} ${off.length > 1 ? 'were' : 'was'} not significant` : ''}. These are associations, not proof of a cause.${r.x.clusters && !r.x.truncated ? ` Standard errors are clustered by unit (${r.x.clusters} units, ${r.x.n} observations).` : ''}${r.x.notes.some((q) => q.code === 'repeat') ? ` The ${r.x.n} observations are repeated years of the same units, which this method treats as independent; its standard errors are probably too small.` : ''}${r.x.truncated ? '' : ' The scores share a frontier and are not independent, so the standard errors are approximate.'}`,
         `以效率得分为因变量，${kind}显示，${on.length ? on.map((q) => `${N(q.name)}与效率显著${q.est > 0 ? '正' : '负'}相关（b = ${sig(q.est, 3)}，${pEq(q.p)}）`).join('；') : '所考察的环境变量与效率均无显著关系'}${on.length && off.length ? `；${off.map((q) => `${N(q.name)}（${pEq(q.p)}）`).join('、')}不显著` : ''}。以上是相关关系，不能证明因果。${r.x.clusters && !r.x.truncated ? `标准误按单元聚类（${r.x.clusters} 个单元，${r.x.n} 个观测）。` : ''}${r.x.notes.some((q) => q.code === 'repeat') ? `${r.x.n} 个观测是同一批单元的多年数据，而该方法视其为相互独立，标准误很可能偏小。` : ''}${r.x.truncated ? '' : '各得分共用一个前沿面，彼此不独立，标准误为近似值。'}`,
       ),
     );
@@ -320,17 +337,37 @@ export function reportParts(p: Project, r: Results, lang: Lang): { part: Part; t
     out.push(
       r.s.moved < 0.001
         ? T(
-            `Three-stage DEA (Fried et al., 2002) with ${env.join(', ')} as environmental variables changed nothing here: the stochastic frontier regressions of the input slacks could not separate circumstances and luck from inefficiency (γ = 1 in ${edge} of ${fits} regressions), so the inputs were adjusted by less than 0.1%. This does not show that circumstances are unimportant; the regression of the scores is the better guide.`,
-            `以${joinZh(env)}为环境变量的三阶段 DEA（Fried 等，2002）在这里没有起到调整作用：投入松弛的随机前沿回归无法把环境和运气与管理无效率分开（${fits} 个回归中有 ${edge} 个 γ = 1），投入的调整幅度不到 0.1%。这并不说明环境因素不重要，此时应以得分的回归分析为准。`,
+            `Three-stage DEA (Fried et al., 2002) with ${env.join(', ')} as environmental variables changed nothing here: the stochastic frontier regressions of the input slacks could not separate circumstances and luck from inefficiency (γ = 1 in ${edge} of ${fits} regressions), so the inputs were adjusted by less than 0.1%.${bads.length ? ` ${bads.join(', ')} ${bads.length > 1 ? 'count as inputs' : 'counts as an input'} in the scores but ${bads.length > 1 ? 'are' : 'is'} never adjusted.` : ''} This does not show that circumstances are unimportant; the regression of the scores is the better guide.`,
+            `以${joinZh(env)}为环境变量的三阶段 DEA（Fried 等，2002）在这里没有起到调整作用：投入松弛的随机前沿回归无法把环境和运气与管理无效率分开（${fits} 个回归中有 ${edge} 个 γ = 1），投入的调整幅度不到 0.1%。${bads.length ? `${joinZh(bads)}在计算得分时按投入处理，但不作调整。` : ''}这并不说明环境因素不重要，此时应以得分的回归分析为准。`,
           )
         : T(
-            `Three-stage DEA (Fried et al., 2002) with ${env.join(', ')} as environmental variables adjusted the inputs for circumstances and luck by stochastic frontier regressions of the input slacks. This method always uses the input-oriented proportional model${bads.length ? ' (undesirable outputs as inputs)' : ''}, so its scores differ from those above. Mean technical efficiency went from ${c0} to ${c1}, pure technical efficiency from ${v0} to ${v1} and scale efficiency from ${s0} to ${s1}.${edge ? ` In ${edge} of ${fits} regressions no random noise could be separated (γ = 1), so the adjustment, up to ${(100 * r.s.moved).toFixed(1)}% of an input, cannot be tested and should be reported with caution.` : ''}`,
-            `三阶段 DEA（Fried 等，2002）以${joinZh(env)}为环境变量，通过投入松弛的随机前沿回归，对投入作了环境和随机因素的调整。该方法固定使用投入导向的径向模型${bads.length ? '（非期望产出作为投入）' : ''}，因此得分与上文不同。调整后平均综合技术效率由 ${c0} 变为 ${c1}，纯技术效率由 ${v0} 变为 ${v1}，规模效率由 ${s0} 变为 ${s1}。${edge ? `${fits} 个回归中有 ${edge} 个无法分离出随机噪声（γ = 1），调整量（最多为投入的 ${(100 * r.s.moved).toFixed(1)}%）无法检验，报告时请谨慎。` : ''}`,
+            `Three-stage DEA (Fried et al., 2002) with ${env.join(', ')} as environmental variables adjusted the inputs for circumstances and luck by stochastic frontier regressions of the input slacks. This method always uses the input-oriented proportional model${bads.length ? ' (undesirable outputs as inputs, which are not adjusted)' : ''}, so its scores differ from those above. Mean technical efficiency went from ${c0} to ${c1}, pure technical efficiency from ${v0} to ${v1} and scale efficiency from ${s0} to ${s1}.${edge ? ` In ${edge} of ${fits} regressions no random noise could be separated (γ = 1), so the adjustment, up to ${(100 * r.s.moved).toFixed(1)}% of an input, cannot be tested and should be reported with caution.` : ''}`,
+            `三阶段 DEA（Fried 等，2002）以${joinZh(env)}为环境变量，通过投入松弛的随机前沿回归，对投入作了环境和随机因素的调整。该方法固定使用投入导向的径向模型${bads.length ? '（非期望产出作为投入，但不作调整）' : ''}，因此得分与上文不同。调整后平均综合技术效率由 ${c0} 变为 ${c1}，纯技术效率由 ${v0} 变为 ${v1}，规模效率由 ${s0} 变为 ${s1}。${edge ? `${fits} 个回归中有 ${edge} 个无法分离出随机噪声（γ = 1），调整量（最多为投入的 ${(100 * r.s.moved).toFixed(1)}%）无法检验，报告时请谨慎。` : ''}`,
           ),
     );
   }
   const tidy = (t: string) => t.replace(/([\u4e00-\u9fff])\u0001(?=[!-~])/g, '$1 ').replace(/([!-~])\u0002(?=[\u4e00-\u9fff])/g, '$1 ').replace(/[\u0001\u0002]/g, '');
   return said.map((x) => ({ part: x.part, text: tidy(x.text) }));
+}
+
+/** The works behind the methods that were used, for the end of the report. */
+export function references(p: Project, r: Results): string[] {
+  const o = p.options;
+  const l: [boolean, string][] = [
+    [o.super && o.measure === 'radial', 'Andersen, P., & Petersen, N. C. (1993). A procedure for ranking efficient units in data envelopment analysis. Management Science, 39(10), 1261–1264.'],
+    [true, 'Banker, R. D., Charnes, A., & Cooper, W. W. (1984). Some models for estimating technical and scale inefficiencies in data envelopment analysis. Management Science, 30(9), 1078–1092.'],
+    [true, 'Charnes, A., Cooper, W. W., & Rhodes, E. (1978). Measuring the efficiency of decision making units. European Journal of Operational Research, 2(6), 429–444.'],
+    [o.measure === 'ddf', 'Chung, Y. H., Färe, R., & Grosskopf, S. (1997). Productivity and undesirable outputs: A directional distance function approach. Journal of Environmental Management, 51(3), 229–240.'],
+    [!!r.m, 'Färe, R., Grosskopf, S., Norris, M., & Zhang, Z. (1994). Productivity growth, technical progress, and efficiency change in industrialized countries. American Economic Review, 84(1), 66–83.'],
+    [!!r.s, 'Fried, H. O., Lovell, C. A. K., Schmidt, S. S., & Yaisawarng, S. (2002). Accounting for environmental effects and statistical noise in data envelopment analysis. Journal of Productivity Analysis, 17(1–2), 157–174.'],
+    [!!r.m && (o.index === 'global' || o.measure === 'sbm'), 'Pastor, J. T., & Lovell, C. A. K. (2005). A global Malmquist productivity index. Economics Letters, 88(2), 266–271.'],
+    [r.e.results.some((x) => x.boot), 'Simar, L., & Wilson, P. W. (1998). Sensitivity analysis of efficiency scores: How to bootstrap in nonparametric frontier models. Management Science, 44(1), 49–61.'],
+    [!!r.x?.truncated, 'Simar, L., & Wilson, P. W. (2007). Estimation and inference in two-stage, semi-parametric models of production processes. Journal of Econometrics, 136(1), 31–64.'],
+    [!!r.x?.tobit, 'Tobin, J. (1958). Estimation of relationships for limited dependent variables. Econometrica, 26(1), 24–36.'],
+    [o.measure === 'sbm', 'Tone, K. (2001). A slacks-based measure of efficiency in data envelopment analysis. European Journal of Operational Research, 130(3), 498–509.'],
+    [o.measure === 'sbm' && o.super, 'Tone, K. (2002). A slacks-based measure of super-efficiency in data envelopment analysis. European Journal of Operational Research, 143(1), 32–41.'],
+  ];
+  return l.filter(([on]) => on).map(([, t]) => t);
 }
 
 /** R code (package Benchmarking) for the radial scores and the Malmquist index, so that others can check them. */
@@ -342,9 +379,15 @@ export function rScript(p: Project): string {
   const ddf = o.measure === 'ddf';
   const file = (p.data?.source || 'data.csv').replace(/\.(xlsx|xls|sav|tsv|txt)$/i, '.csv');
   const xl = /\.xlsx$/i.test(p.data?.source ?? '');
-  const lines = [`# ${p.name}`, `# Exported from Effismith ${APP_VERSION}; repeats the main results with R`, `# Put ${xl ? p.data!.source : `the data, saved as ${file},`} into the working folder first`, 'library(Benchmarking)', ...(xl ? [`d <- as.data.frame(readxl::read_excel(${q(p.data!.source)}))`] : [`d <- read.csv(${q(file)}, check.names = FALSE, fileEncoding = "UTF-8-BOM")`])];
+  const lines = [`# ${p.name}`, `# Exported from Effismith ${APP_VERSION}; repeats the main results with R`, `# Put ${xl ? p.data!.source : `the data, saved as ${file},`} into the working folder first`, 'library(Benchmarking)', ...(xl ? [`d <- as.data.frame(readxl::read_excel(${q(p.data!.source)}))`] : [
+    // Cells separated by semicolons: then a comma is the decimal sign and points group thousands
+    `f <- ${q(file)}; h <- readLines(f, 1, warn = FALSE); semi <- nchar(gsub("[^;]", "", h)) > nchar(gsub("[^,]", "", h))   # cells separated by semicolons?`,
+    'd <- if (semi) read.csv2(f, check.names = FALSE, fileEncoding = "UTF-8-BOM", colClasses = "character") else read.csv(f, check.names = FALSE, fileEncoding = "UTF-8-BOM")',
+  ])];
+  lines.push('num <- function(v) as.numeric(gsub(",", "", v))   # 1,200 is 1200');
+  if (!xl) lines.push('if (semi) num <- function(v) { if (any(grepl(",", v))) v <- sub(",", ".", gsub(".", "", v, fixed = TRUE), fixed = TRUE); as.numeric(v) }   # 1.234,5 is 1234.5');
+  lines.push(`for (k in ${cols([...inputs, ...outputs, ...bads, ...env])}) if (is.character(d[[k]])) d[[k]] <- suppressWarnings(num(d[[k]]))`);
   for (const x of p.data?.edits ?? []) lines.push(`d[${x.row + 1}, ${q(x.column)}] <- ${x.to === null ? 'NA' : typeof x.to === 'number' ? x.to : q(x.to)}   # corrected by hand, was ${String(x.from ?? 'missing').replace(/[\r\n]/g, ' ')}${x.why ? `: ${x.why.replace(/[\r\n]/g, ' ')}` : ''}`);
-  lines.push(`for (k in ${cols([...inputs, ...outputs, ...bads, ...env])}) if (is.character(d[[k]])) d[[k]] <- suppressWarnings(as.numeric(gsub(",", "", d[[k]])))   # 1,200 is 1200`);
   if (p.omit.length) lines.push(`d <- d[-c(${p.omit.map((x) => x.row + 1).join(', ')}), ]   # rows left out by hand`);
   lines.push(`d <- d[complete.cases(d[, ${cols([...inputs, ...outputs, ...bads])}]), ]`);
   const rts = { crs: 'crs', vrs: 'vrs', nirs: 'drs', ndrs: 'irs' }[o.rts];

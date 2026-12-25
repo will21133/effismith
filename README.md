@@ -14,16 +14,16 @@ It is made for students and researchers in economics, management, public policy,
 
 ## What it does
 
-- **Models**: CCR (constant returns to scale), BCC (variable), non-increasing and non-decreasing returns; input- or output-oriented; **SBM** (slacks-based measure), also non-oriented; **undesirable outputs** such as emissions or bad loans; **directional distance function** (DDF; Chung, Färe and Grosskopf, 1997); **super-efficiency**, to rank efficient units.
+- **Models**: CCR (constant returns to scale), BCC (variable), non-increasing and non-decreasing returns; input- or output-oriented; **SBM** (slacks-based measure), also non-oriented; **undesirable outputs** such as emissions or bad loans; **directional distance function** (DDF; Chung, Färe and Grosskopf, 1997) with weak or free disposability, and a warning when a heavy polluter looks efficient only by assumption; **super-efficiency**, to rank efficient units.
 - **Decomposition**: technical = pure technical × scale efficiency, and whether returns to scale are increasing, constant or decreasing.
 - **What to improve**: targets, slacks and reference units for every unit, with a plot of the frontier.
 - **Panel data**: **Malmquist productivity index**, and with DDF and undesirable outputs the **Malmquist–Luenberger index**, split into efficiency change, technical change, pure efficiency and scale; neighbouring periods or one global frontier.
-- **Why**: **Tobit**, **truncated regression with bootstrap** (Simar and Wilson, 2007) or least-squares regression on environmental variables; **three-stage DEA** (Fried et al., 2002) with stochastic frontier regressions of the slacks.
+- **Why**: **Tobit**, **truncated regression with bootstrap** (Simar and Wilson, 2007) or least-squares regression on environmental variables; **three-stage DEA** (Fried et al., 2002) with stochastic frontier regressions of the slacks. In panel data the standard errors are clustered by unit.
 - **How sure**: smoothed bootstrap (Simar and Wilson, 1998) with bias-corrected scores and intervals.
 - **Does the model matter?** The usual alternatives side by side, with rank correlations and the units whose rank moves most.
 - **Data you can put right**: a warning leads to its rows; correct a value or leave a row out with a reason, and the report says so.
 - **Checks in plain language**: values in the wrong unit, too few units for the number of indicators, negative or missing values, zeros, inputs that fall when outputs rise, infeasible super-efficiency.
-- **For your paper**: text with the numbers filled in, Word report with three-line tables and charts, Excel, CSV with the scores, charts as PNG or SVG, and an R script that repeats the results.
+- **For your paper**: text with the numbers filled in, Word report with three-line tables, charts and references, Excel, CSV with the scores, charts as PNG or SVG, and an R script that repeats the results.
 
 Data from Excel, CSV or SPSS. In English and Chinese. Your data stays on your computer.
 

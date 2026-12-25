@@ -171,10 +171,24 @@ export class ProjectState {
     }
   }
 
+  /** The page is going away: what still waits is sent in one piece, which the browser finishes without the page. */
+  private leave = () => {
+    if (!this.queue.length) return;
+    const q = this.queue;
+    const has = (k: keyof Change) => q.some((c) => c[k] !== undefined);
+    const p = this.project;
+    const change: Change = { ...(has('name') ? { name: p.name } : {}), ...(has('notes') ? { notes: p.notes } : {}), ...(has('data') ? { data: p.data } : {}), ...(has('omit') ? { omit: p.omit } : {}), ...(has('roles') ? { roles: p.roles } : {}), ...(has('options') ? { options: p.options } : {}) };
+    const body = JSON.stringify({ change, baseRev: this.rev });
+    // Browsers finish at most 64 kB after the page is gone
+    void fetch(`/api/projects/${this.id}/change`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive: new Blob([body]).size < 60_000 }).catch(() => {});
+  };
+
   start() {
     this.timer = setInterval(() => void this.poll(), 2000);
+    window.addEventListener('pagehide', this.leave);
   }
   stop() {
+    window.removeEventListener('pagehide', this.leave);
     if (this.timer) clearInterval(this.timer);
   }
 }

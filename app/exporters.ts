@@ -1,7 +1,7 @@
 // Files for the researcher: report in Word, tables in Excel, scores as CSV, an R script.
 import { APP_VERSION, FILE_EXT, UserError, type Project } from '../core/model.ts';
 import { efficiency, explain, prepare, productivity, threeStage } from '../core/analysis.ts';
-import { explainTable, productivityTables, reportParts, reportText, rScript, scoreTable, summaryTable, targetTable, threeStageTables, type Part, type Table } from '../core/report.ts';
+import { explainTable, productivityTables, references, reportParts, reportText, rScript, scoreTable, summaryTable, targetTable, threeStageTables, type Part, type Table } from '../core/report.ts';
 import { escapeXml } from '../core/xml.ts';
 import { zip } from './zip.ts';
 
@@ -45,7 +45,7 @@ export function writeXlsx(sheets: Sheet[]): Buffer {
           if (v === null || v === '') return '';
           const ref = `${colName(ci)}${ri + 1}`;
           const st = bold.has(ri) ? ' s="1"' : ' s="2"';
-          if (typeof v === 'number' && Number.isFinite(v)) return `<c r="${ref}"${bold.has(ri) ? ' s="1"' : ''}><v>${v}</v></c>`;
+          if (typeof v === 'number' && Number.isFinite(v)) return `<c r="${ref}"${bold.has(ri) ? ' s="1"' : Number.isInteger(v) || Math.abs(v) < 1e-4 ? '' : ' s="3"'}><v>${v}</v></c>`;
           return `<c r="${ref}" t="inlineStr"${st}><is><t xml:space="preserve">${escapeXml(String(v).slice(0, 32000))}</t></is></c>`;
         })
         .join('');
@@ -83,7 +83,7 @@ export function writeXlsx(sheets: Sheet[]): Buffer {
     {
       name: 'xl/styles.xml',
       data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`,
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="0.0000"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`,
     },
     ...sheets.map((s, i) => ({ name: `xl/worksheets/sheet${i + 1}.xml`, data: sheetXml(s) })),
   ];
@@ -275,6 +275,7 @@ export function makeExport(p: Project, kind: ExportKind, o: ExportInput): { file
     const own = late.filter((x) => x.part === part).map((x) => late.indexOf(x) + 1);
     if (own.length) blocks.push({ kind: 'note', text: L(lang, `See also ${own.map((n) => `Table A${n}`).join(', ')} in the appendix.`, `另见附录${own.map((n) => `表 A${n}`).join('、')}。`) });
   }
+  blocks.push({ kind: 'h1', text: L(lang, 'References', '参考文献') }, ...references(p, r).map((text): Block => ({ kind: 'p', text })));
   if (late.length) blocks.push({ kind: 'h1', text: L(lang, 'Appendix', '附录') });
   late.forEach((t, i) => table(t, `A${i + 1}`));
   return { fileName: `${p.name} ${L(lang, 'report', '报告')}.docx`, data: writeDocx(blocks, lang) };

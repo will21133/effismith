@@ -174,6 +174,13 @@ export function efficiency(p: Project, pre = prepare(p), progress?: (done: numbe
     const se = scaleEfficiency(u, o);
     if (o.measure === 'ddf' && o.disposal === 'weak' && p.roles.bads.length) scores(u, { ...modelOf(o), super: false, disposal: 'free' }).forEach((x, i) => { if ((s[i].eff === null || s[i].eff! >= 1 - 1e-6) && x.eff !== null && x.eff < 0.99) dirty.push({ unit: g[i].unit, period: g[i].period, free: x.eff }); });
     const used = new Array<number>(u.length).fill(0);
+    // With super-efficiency an efficient unit is measured against a frontier without itself: that point is where it would fall behind, not a target, and the units that span it are no examples for it
+    if (o.super)
+      s.forEach((x, i) => {
+        if (x.eff !== null && x.eff <= 1 + 1e-6) return;
+        const q = u[i];
+        s[i] = { ...x, peers: [], slack: { x: q.x.map(() => 0), y: q.y.map(() => 0), b: q.b.map(() => 0) }, target: { x: [...q.x], y: [...q.y], b: [...q.b] } };
+      });
     s.forEach((x, i) => x.peers.forEach((q) => q.j !== i && used[q.j]++));
     const boot = o.bootstrap && o.measure === 'radial' ? bootstrap(u, modelOf(o), o.bootstrap, o.seed, 0.95, (k) => k % 20 === 0 && progress?.(done + k, groups.length * o.bootstrap)) : null;
     done += o.bootstrap;
@@ -208,7 +215,7 @@ export function efficiency(p: Project, pre = prepare(p), progress?: (done: numbe
     const en = list([...by].map(([u, t]) => (pre.periods.length < 2 ? u : t.length === pre.periods.length ? `${u} (every period)` : `${u} (${t.join(', ')})`)));
     const zh = list([...by].map(([u, t]) => (pre.periods.length < 2 ? u : t.length === pre.periods.length ? `${u}（所有时期）` : `${u}（${t.join('、')}）`)));
     const way = o.measure === 'radial' ? ['constant returns to scale or SBM', '规模报酬不变或 SBM'] : ['constant returns to scale', '规模报酬不变'];
-    notes.push(o.super ? { level: 'warn', code: 'infeasible', en: `No super-efficiency score exists for ${en}: with these returns to scale no combination of the others can match ${fail.length > 1 ? 'them' : 'it'}${o.measure === 'ddf' && o.disposal === 'weak' && p.roles.bads.length ? ' (that includes its undesirable outputs, which count as fixed to the outputs here; it is no praise in itself)' : ''}. Report this${o.measure === 'ddf' ? '.' : `, or use ${way[0]}.`}`, zh: `${zh} 没有超效率值：在当前规模报酬假设下，其他单元的任何组合都达不到它的水平。请在文中说明${o.measure === 'ddf' ? '。' : `，或改用${way[1]}。`}` } : { level: 'warn', code: 'infeasible', en: `No score could be computed for ${en}.`, zh: `${zh} 无法计算得分。` });
+    notes.push(o.super ? { level: 'warn', code: 'infeasible', en: `No super-efficiency score exists for ${en}: with these returns to scale no combination of the others can match ${fail.length > 1 ? 'them' : 'it'}${o.measure === 'ddf' && o.disposal === 'weak' && p.roles.bads.length ? ' (that includes its undesirable outputs, which count as fixed to the outputs here; it is no praise in itself)' : ''}. Averages leave ${fail.length > 1 ? 'them' : 'it'} out. Report this${o.measure === 'ddf' ? '.' : `, or use ${way[0]}.`}`, zh: `${zh} 没有超效率值：在当前规模报酬假设下，其他单元的任何组合都达不到它的水平，平均得分也不包含它。请在文中说明${o.measure === 'ddf' ? '。' : `，或改用${way[1]}。`}` } : { level: 'warn', code: 'infeasible', en: `No score could be computed for ${en}.`, zh: `${zh} 无法计算得分。` });
   }
   if (o.measure === 'ddf') notes.push({ level: 'info', code: 'ddf', en: `The score is 1 / (1 + β). β is the share by which outputs could rise while ${[...(p.roles.bads.length ? ['undesirable outputs'] : []), ...(o.orientation === 'non' ? ['inputs'] : [])].join(' and ') || 'inputs do not rise'}${p.roles.bads.length || o.orientation === 'non' ? ' fall by the same share' : ''}: β = 1 / score − 1.`, zh: `得分为 1 / (1 + β)。β 是产出可以增加${p.roles.bads.length || o.orientation === 'non' ? `、同时${[...(p.roles.bads.length ? ['非期望产出'] : []), ...(o.orientation === 'non' ? ['投入'] : [])].join('和')}可以减少` : ''}的同一比例：β = 1 / 得分 − 1。` });
   if (results.some((r) => r.boot)) notes.push({ level: 'info', code: 'interval', en: 'The intervals lie below the scores, also for units that score 1, and that is no mistake: the best units in the data are not the best possible, so every score is somewhat too high. The bootstrap estimates by how much.', zh: '区间低于得分（包括得分为 1 的单元），这不是错误：数据中最好的单元并不是可能达到的最好水平，因此所有得分都偏高，自助法估计的正是偏高多少。' });
@@ -336,7 +343,6 @@ export function explain(p: Project, pre = prepare(p), e = efficiency({ ...p, opt
   const again = ids.length < use.length;
   const by = again && p.options.cluster && ids.length > env.length + 2 ? use.map((r) => ids.indexOf(r.unit)) : undefined;
   if (again && !by) notes.push({ level: 'warn', code: 'repeat', en: `${use.length} rows come from only ${ids.length} units, but the standard errors treat them as independent: they are probably too small${p.options.cluster ? '' : '. Cluster them by unit'}.`, zh: `${use.length} 行数据只来自 ${ids.length} 个单元，而标准误把它们当作相互独立，很可能偏小${p.options.cluster ? '' : '。请按单元聚类'}。` });
-  if (by && p.options.second === 'truncated') notes.push({ level: 'warn', code: 'repeat', en: `${use.length} rows come from only ${ids.length} units. This method simulates independent rows, so its standard errors are probably too small; compare with Tobit, where they are clustered by unit.`, zh: `${use.length} 行数据只来自 ${ids.length} 个单元。该方法按各行相互独立来模拟，标准误很可能偏小；请与按单元聚类标准误的 Tobit 结果对照。` });
   notes.push({ level: 'info', code: 'dependent', en: 'Efficiency scores depend on each other, because they share a frontier; the standard errors are therefore approximate (Simar and Wilson, 2007).', zh: '效率得分共用一个前沿面，彼此不独立，因此标准误只是近似值（Simar 和 Wilson，2007）。' });
   if (p.options.second === 'ols') {
     const r = ols(y, X, names, by);
@@ -345,9 +351,9 @@ export function explain(p: Project, pre = prepare(p), e = efficiency({ ...p, opt
   }
   if (p.options.second === 'truncated') {
     if (p.options.super) throw new UserError('The truncated regression needs ordinary scores: switch super-efficiency off.', '截断回归需要普通效率得分：请关闭超效率。');
-    const q = truncatedRegression(y, X, names, 1000, p.options.seed);
+    const q = truncatedRegression(y, X, names, 1000, p.options.seed, 0.95, by);
     if (!q) throw new UserError('There are too few inefficient units for a truncated regression, or the variables are redundant.', '无效单元太少，无法做截断回归；或变量之间完全共线。');
-    return { method: 'truncated', truncated: q, n: use.length, notes: notes.filter((k) => k.code !== 'dependent') };
+    return { method: 'truncated', truncated: q, n: use.length, ...(by ? { clusters: ids.length } : {}), notes: notes.filter((k) => k.code !== 'dependent') };
   }
   const r = tobit(y, X, names, cap ? { high: 1 } : {}, by);
   if (!r) throw new UserError('The environmental variables are redundant (one follows from the others), or there are too few rows.', '环境变量之间存在完全共线，或行数太少。');
@@ -396,6 +402,7 @@ export function threeStage(p: Project, pre = prepare(p)): ThreeStage {
     });
   }
   const moved = Math.max(...rows.flatMap((r) => r.q.x.map((v, i) => (v ? Math.abs(adjusted.get(r.row)![i] / v - 1) : 0))));
+  if (p.roles.bads.length) notes.push({ level: 'info', code: 'badsthree', en: `${list(p.roles.bads)} ${p.roles.bads.length > 1 ? 'count as inputs in the scores but are' : 'counts as an input in the scores but is'} not adjusted: the second stage deals with the inputs only (${list(inputs)}).`, zh: `${list(p.roles.bads)} 在计算得分时按投入处理，但不作调整：第二阶段只调整投入（${list(inputs)}）。` });
   const none = sfa.filter((s) => !s.fit);
   if (none.length) notes.push({ level: 'info', code: 'noslack', en: `No slack to explain for ${list(none.map((s) => [s.input, s.period].filter(Boolean).join(' ')))}.`, zh: `${list(none.map((s) => [s.input, s.period].filter(Boolean).join(' ')))} 没有松弛需要解释。` });
   const edge = sfa.filter((s) => s.fit && s.fit.gamma > 0.9999);

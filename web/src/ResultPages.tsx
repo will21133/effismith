@@ -60,7 +60,7 @@ export function ModelBar({ ctx, three, time }: { ctx: Ctx; three?: boolean; time
       {!three && !time && o.measure === 'radial' && (
         <label className="inline-field" title={L('How sure are the scores? Corrects their optimistic bias and gives intervals (Simar and Wilson, 1998).', '得分有多可靠？校正偏高的估计并给出区间（Simar 和 Wilson，1998）。')}>
           {L('Bootstrap', '自助法')}
-          <Select value={String(o.bootstrap)} options={[0, 200, 1000, 2000].map((n) => ({ value: String(n), label: n ? L(`${n} samples`, `${n} 次`) : L('off', '关') }))} onChange={(v) => set({ bootstrap: Number(v) })} />
+          <Select value={String(o.bootstrap)} options={[...new Set([0, 200, 1000, 2000, o.bootstrap])].sort((a, b) => a - b).map((n) => ({ value: String(n), label: n ? L(`${n} samples`, `${n} 次`) : L('off', '关') }))} onChange={(v) => set({ bootstrap: Number(v) })} />
         </label>
       )}
       <button type="button" className="link small" aria-expanded={help} onClick={() => setHelp(!help)}>
@@ -152,7 +152,7 @@ export function EfficiencyPage({ ctx }: { ctx: Ctx }) {
           <div className="stats">
             <div>
               <b>{num(s.mean)}</b>
-              <span>{L('mean score', '平均得分')}</span>
+              <span>{list.some((x) => x.eff === null) ? L(`mean score of ${list.filter((x) => x.eff !== null).length}`, `${list.filter((x) => x.eff !== null).length} 个单元的平均得分`) : L('mean score', '平均得分')}</span>
             </div>
             <div>
               <b>
@@ -321,6 +321,8 @@ function UnitCard({ ctx, r }: { ctx: Ctx; r: UnitResult }) {
   const rows = [...p.roles.inputs.map((c, i) => ({ c, role: L('input', '投入'), t: r.score.target.x[i], s: -r.score.slack.x[i] })), ...p.roles.outputs.map((c, i) => ({ c, role: L('output', '产出'), t: r.score.target.y[i], s: r.score.slack.y[i] })), ...p.roles.bads.map((c, i) => ({ c, role: L('undesirable', '非期望'), t: r.score.target.b[i], s: -r.score.slack.b[i] }))];
   const peers = r.peers.filter((q) => q.unit !== r.unit || q.period !== r.period);
   const eff = isEfficient(r);
+  const above = r.eff !== null && r.eff > 1 + 1e-6;
+  const { measure, orientation } = p.options;
   // As in DEAP: the part every indicator shares, and what remains on top
   const split = p.options.measure !== 'sbm' && !eff && r.eff !== null && rows.some((x) => Math.abs(x.s) > 1e-6 * Math.max(1, Math.abs(val(x.c))));
   const pct = (d: number) => (Math.abs(d) < 0.05 ? '–' : `${d > 0 ? '+' : '−'}${Math.abs(d).toFixed(1)}%`);
@@ -356,12 +358,12 @@ function UnitCard({ ctx, r }: { ctx: Ctx; r: UnitResult }) {
             ? L('This unit is efficient, but no combination of the others can match it, so it has no super-efficiency score and cannot be ranked.', '这个单元有效，但其他单元的任何组合都达不到它的水平，因此没有超效率值，无法排名。')
             : L('This unit has no score in this model.', '这个单元在当前模型下没有得分。')
           : eff
-            ? L(`No other unit does better on all counts${r.used ? `; it is a reference for ${r.used} other${r.used > 1 ? 's' : ''}` : ''}. That does not mean nothing can be improved.`, `没有其他单元在所有方面都做得更好${r.used ? `；它是 ${r.used} 个单元的参考对象` : ''}。这不代表没有改进余地。`)
+            ? L(`No other unit does better on all counts${r.used ? `; it is a reference for ${r.used} other${r.used > 1 ? 's' : ''}` : ''}. That does not mean nothing can be improved.`, `没有其他单元在所有方面都做得更好${r.used ? `；它是 ${r.used} 个单元的参考对象` : ''}。这不代表没有改进余地。`) + (!above ? '' : measure === 'radial' && orientation === 'in' ? L(` With ${num(r.eff)} it would stay efficient even if it used ${num(r.eff, 2)} times as much of every input.`, `得分 ${num(r.eff)} 表示：即使每项投入都增加到现在的 ${num(r.eff, 2)} 倍，它仍然有效。`) : measure !== 'sbm' && orientation === 'out' ? L(` With ${num(r.eff)} it would stay efficient even if its outputs fell by ${(100 - 100 / r.eff!).toFixed(1)}%.`, `得分 ${num(r.eff)} 表示：即使产出减少 ${(100 - 100 / r.eff!).toFixed(1)}%，它仍然有效。`) : L(' The further above 1, the more it could lose and still be efficient.', '得分高出 1 越多，说明它变差后仍能保持有效的余地越大。'))
             : L(`Units doing comparable work ${p.options.orientation === 'out' ? 'get more out of no more input' : p.options.orientation === 'in' ? 'get the same results with less' : 'use less and achieve more'}${big && Math.abs(big.d) > 0.0005 ? `; the largest gap is in ${big.c} (${big.d > 0 ? '+' : '−'}${Math.abs(big.d * 100).toFixed(1)}%)` : ''}.`, `情况相近的单元${p.options.orientation === 'out' ? '用不多于它的投入得到了更多产出' : p.options.orientation === 'in' ? '用更少的投入得到了同样的产出' : '投入更少、产出更多'}${big && Math.abs(big.d) > 0.0005 ? `；差距最大的是${big.c}（${big.d > 0 ? '+' : '−'}${Math.abs(big.d * 100).toFixed(1)}%）` : ''}。`)}{' '}
         {!eff && r.rts === 'increasing' && L('It is too small for its best scale.', '它的规模偏小。')}
         {!eff && r.rts === 'decreasing' && L('It is larger than its best scale.', '它的规模偏大。')}
       </p>
-      {r.eff !== null && (
+      {r.eff !== null && !above && (
         <TableView
           x={{
             title: L('Present values and targets', '现值与目标值'),
@@ -415,7 +417,7 @@ export function TimePage({ ctx }: { ctx: Ctx }) {
           </span>
         )}
       </div>
-      <p className="muted small">{L('Did the units get more out of what they use? Efficiency change: catching up with the best. Technical change: the best moving ahead. The index uses constant returns to scale, as is usual.', '单元是否用同样的投入做出了更多？技术效率变化：追赶最佳实践；技术进步：最佳实践本身前移。按惯例，指数在规模报酬不变下计算。')}</p>
+      <p className="muted small">{L('Did the units get more out of what they use? Efficiency change: catching up with the best. Technical change: the best moving ahead. The index uses constant returns to scale, as is usual.', '单元是否用同样的投入做出了更多？技术效率变化：追赶最佳实践；技术进步：最佳实践本身前移。按惯例，指数在规模报酬不变下计算。')}{p.options.measure === 'sbm' && L(' With SBM the index is measured against one global frontier over all periods.', '使用 SBM 时，指数以所有时期共同的全局前沿面为基准。')}</p>
       <State r={r} />
       {m && (
         <>

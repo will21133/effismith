@@ -437,15 +437,18 @@ export interface Truncated {
   times: number;
   converged: boolean;
 }
-/** Truncated regression with a parametric bootstrap (Simar and Wilson 2007, algorithm 1): only scores below 1 are used. */
-export function truncatedRegression(y: number[], X: number[][], names: string[], times: number, seed: number, level = 0.95): Truncated | null {
+/**
+ * Truncated regression with a parametric bootstrap (Simar and Wilson 2007, algorithm 1): only scores below 1 are used.
+ * With `cluster` (the unit of every row, from 0) whole units are drawn with replacement instead, since the years of one unit are not independent.
+ */
+export function truncatedRegression(y: number[], X: number[][], names: string[], times: number, seed: number, level = 0.95, cluster?: number[]): Truncated | null {
   const use = y.map((_, i) => i).filter((i) => y[i] < 1 - 1e-6);
   const k = X[0].length;
   if (use.length < k + 3) return null;
   const m = Array.from({ length: k }, (_, j) => (j ? use.reduce((s, i) => s + X[i][j], 0) / use.length : 0));
   const sd = Array.from({ length: k }, (_, j) => (j ? Math.sqrt(use.reduce((s, i) => s + (X[i][j] - m[j]) ** 2, 0) / use.length) || 1 : 1));
   const Z = use.map((i) => X[i].map((v, j) => (j ? (v - m[j]) / sd[j] : 1)));
-  const fit = (v: number[], start: number[]) => {
+  const fit = (v: number[], start: number[], Z: number[][]) => {
     const f = (p: number[]) => {
       const s = Math.exp(p[k]);
       let t = 0;
@@ -476,20 +479,28 @@ export function truncatedRegression(y: number[], X: number[][], names: string[],
   const v = use.map((i) => y[i]);
   const o = ols(v, Z, names);
   if (!o) return null;
-  const r = fit(v, [...o.coef.map((c) => c.est), Math.log(o.sigma)]);
+  const r = fit(v, [...o.coef.map((c) => c.est), Math.log(o.sigma)], Z);
   const s = Math.exp(r.x[k]);
   const back = (p: number[]) => Array.from({ length: k }, (_, a) => (a ? p[a] / sd[a] : p[0] - p.slice(1, k).reduce((t, q, j) => t + (q * m[j + 1]) / sd[j + 1], 0)));
   const est = back(r.x);
   const rand = rng(seed);
   const draws: number[][] = Array.from({ length: k }, () => []);
+  const groups = cluster ? Array.from({ length: Math.max(...cluster) + 1 }, (_, c) => use.flatMap((i, at) => (cluster[i] === c ? [at] : []))) : null;
   for (let b = 0; b < times; b++) {
+    if (groups) {
+      const at = groups.flatMap(() => groups[Math.floor(rand() * groups.length)]);
+      if (at.length < k + 3) continue;
+      const q = fit(at.map((i) => v[i]), r.x, at.map((i) => Z[i]));
+      if (q.converged && q.x.every(Number.isFinite)) back(q.x).forEach((c, j) => draws[j].push(c));
+      continue;
+    }
     const w = Z.map((z) => {
       const mu = z.reduce((t, q, j) => t + q * r.x[j], 0);
       // Inverse of the normal distribution cut off at 1
       const top = pnorm((1 - mu) / s);
       return mu + s * qnorm(Math.max(1e-12, rand() * top));
     });
-    const q = fit(w, r.x);
+    const q = fit(w, r.x, Z);
     if (q.converged) back(q.x).forEach((c, j) => draws[j].push(c));
   }
   const a = (1 - level) / 2;
