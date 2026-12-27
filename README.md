@@ -1,18 +1,61 @@
 # Effismith
 
-**Free, open-source data envelopment analysis (DEA) for Mac and Windows.** Import a table of firms, banks, provinces, schools or ports, say what they use and what they achieve, and see who is efficient, what the others could improve, whether productivity rose, and why. A modern alternative to DEAP and MaxDEA, with an MCP server so AI assistants can work with you.
+Which banks, hospitals, schools or regions do most with what they have, and what could the others learn from them? That is data envelopment analysis (DEA). Effismith does it from a spreadsheet, for free, on Mac and Windows.
 
-[Download](https://github.com/will21133/effismith/releases/latest) · [中文说明](docs/README.zh-CN.md) · [Connect an AI assistant](#use-it-with-an-ai-assistant-mcp) · [FAQ](#faq)
+[**Download**](https://github.com/will21133/effismith/releases/latest) · [中文](docs/README.zh-CN.md)
 
-![Effismith: efficiency scores of bus companies and mean efficiency over four years](docs/images/screenshot.jpg)
+![Roles of the columns, efficiency scores of bus companies, what one of them could improve, productivity over time, and text for a paper](docs/images/demo.gif)
 
-## Why
+Many courses still teach DEA with DEAP 2.1: save the data as text, write an instruction file, run it, search the output. DEAP is free and fine for CCR, BCC and the Malmquist index. It cannot do slacks-based measures, super-efficiency or undesirable outputs such as emissions, and the programs that can usually cost money.
 
-DEAP 2.1, still one of the most used DEA programs, is a Fortran program compiled for IBM-compatible PCs that reads a hand-written instruction file. The commercial programs run on Windows only or cost money; the free route is writing R code. Effismith covers what most papers and theses need, explains itself in plain words, runs on Mac and Windows and works offline.
+Here you import the table, say which columns are inputs and which are outputs, and choose a model.
 
-It is made for students and researchers in economics, management, public policy, finance, energy, transport and education.
+## Which model?
 
-## What it does
+| Situation | Usual choice |
+|---|---|
+| Units decide what they use; the results are given | Input-oriented |
+| Resources are fixed; more results are wanted | Output-oriented |
+| Units differ a lot in size | BCC, and look at scale efficiency |
+| Emissions, waste or bad loans matter | SBM with undesirable outputs, or the directional distance function |
+| Too many units score 1 | Super-efficiency |
+| Several years | Malmquist, or Malmquist–Luenberger with emissions |
+| Units work under different conditions | Tobit, truncated regression, three-stage DEA |
+
+## Results that look better than they are
+
+- **Half the units score 1.** Too many indicators for too few units. The usual rule asks for max(m × s, 3 × (m + s)) units; the program warns you.
+- **Everything is significant in the second stage.** The same region in ten years is not ten independent regions. Standard errors are clustered by unit unless you switch that off.
+- **Three-stage DEA changed nothing.** When γ is close to 1, luck cannot be separated from inefficiency, and the adjustment means little. The program says so instead of printing a confident table.
+
+## Checked against R
+
+Scores agree to 6 digits with the packages `Benchmarking`, `lpSolve`, `AER` and `frontier` on a panel of 30 firms, and the textbook example of Tone is included. It has not been compared with DEAP directly.
+
+**Not possible yet:** network DEA, window analysis, metafrontiers, cost efficiency. For these use MaxDEA or R.
+
+## Install
+
+[Download](https://github.com/will21133/effismith/releases/latest) `arm64.dmg` for a Mac with an M-series chip, `x86_64.dmg` for a Mac with Intel, or `x64-setup.exe` for Windows 10 or 11.
+
+The first start brings a warning, because I have not bought a developer certificate. Mac: **System Settings → Privacy & Security → Open Anyway**. Windows: **More info → Run anyway**. The installers are built in public by [GitHub Actions](https://github.com/will21133/effismith/actions) from the code here. It works offline and has no account.
+
+## With an AI assistant
+
+If you use Claude or another assistant that supports MCP, it can help choose indicators and a model, run it, and explain single units. The scores come from Effismith, not from the language model. [How to connect it](docs/ai-assistants.md). Everything works without one.
+
+## FAQ
+
+**Do I get the same numbers as DEAP 2.1?** The CRS, VRS and scale efficiency models and the Malmquist index are the same ones, so scores should agree; Effismith was checked against R, not against DEAP itself. Slacks can differ when several solutions are equally good, because DEAP uses a multi-stage method.
+
+**Why is there no super-efficiency score for one unit?** With variable returns to scale no combination of the others may be able to match it. This is a known property of the model; Effismith says so. Constant returns to scale or SBM avoid it.
+
+**Can inputs or outputs be negative?** No. Use another indicator, or shift the variable and say so in the paper.
+
+**What do stars in the second stage mean?** \* p < .10, \*\* p < .05, \*\*\* p < .01, as is usual in economics.
+
+<details>
+<summary><b>Everything it can do, in detail</b></summary>
 
 - **Models**: CCR (constant returns to scale), BCC (variable), non-increasing and non-decreasing returns; input- or output-oriented; **SBM** (slacks-based measure), also non-oriented; **undesirable outputs** such as emissions or bad loans; **directional distance function** (DDF; Chung, Färe and Grosskopf, 1997) with weak or free disposability, and a warning when a heavy polluter looks efficient only by assumption; **super-efficiency**, to rank efficient units.
 - **Decomposition**: technical = pure technical × scale efficiency, and whether returns to scale are increasing, constant or decreasing.
@@ -27,93 +70,22 @@ It is made for students and researchers in economics, management, public policy,
 
 Data from Excel, CSV or SPSS. In English and Chinese. Your data stays on your computer.
 
-## Download
+</details>
 
-| | |
-|---|---|
-| Mac with Apple silicon (M1 or later) | `Effismith_…_arm64.dmg` |
-| Mac with Intel | `Effismith_…_x86_64.dmg` |
-| Windows 10 / 11 | `Effismith_…_x64-setup.exe` |
+## Running from source
 
-Get them from the [latest release](https://github.com/will21133/effismith/releases/latest). The apps are not signed with a paid certificate. On a Mac, the first time, open **System Settings → Privacy & Security** and choose **Open Anyway**. On Windows choose **More info → Run anyway**.
-
-## Which model should I use?
-
-| Situation | Usual choice |
-|---|---|
-| Units decide what they use; results are given (public services, utilities) | Input-oriented |
-| Resources are fixed; more results are wanted (schools, sales teams) | Output-oriented |
-| Units differ a lot in size | BCC (variable returns), and look at scale efficiency |
-| Emissions, waste or bad loans matter | SBM with undesirable outputs, or the directional distance function |
-| Many units score 1 and must be ranked | Super-efficiency |
-| Several years | Malmquist index; with emissions the Malmquist–Luenberger index (DDF) |
-| Units work under different conditions | Tobit or truncated regression, three-stage DEA |
-
-A common rule asks for at least max(m × s, 3 × (m + s)) units for m inputs and s outputs.
-
-## Use it with an AI assistant (MCP)
-
-Effismith includes a [Model Context Protocol](https://modelcontextprotocol.io) server. An assistant such as Claude can import your table, discuss the choice of indicators and model, measure efficiency, look at single units and write up the results. The numbers come from Effismith's engine, not from the language model, and you see the same project in the app.
-
-In the app, choose **Connect AI** and copy the configuration. From source:
-
-```json
-{
-  "mcpServers": {
-    "effismith": { "command": "node", "args": ["/path/to/effismith/mcp/main.ts"] }
-  }
-}
-```
-
-Then ask, for example:
-
-> How efficient are the banks in ~/Downloads/banks.xlsx? Staff and branches are the inputs, loans and deposits the outputs, bad loans are undesirable. Use Effismith.
-
-> Which provinces could save most energy, and whom should they learn from? Did productivity rise between 2015 and 2024?
-
-| Tool | What it does |
-|---|---|
-| `list_projects`, `create_project`, `get_project` | Projects with their roles and options |
-| `import_data`, `set_roles`, `check_data`, `correct_values`, `leave_out_rows` | Table, meaning of the columns, problems in the data |
-| `measure_efficiency` | Scores, decomposition, returns to scale, rank, bootstrap |
-| `compare_models` | Several models side by side: do the conclusions hold? |
-| `unit_details` | Targets, gaps and reference units of one unit |
-| `productivity_change` | Malmquist or Malmquist–Luenberger index and its parts |
-| `explain_efficiency`, `three_stage` | Tobit, truncated regression or least squares; three-stage DEA |
-| `report`, `export` | Text in English or Chinese; Word, Excel, CSV, R |
-
-## Accuracy
-
-The test suite compares Effismith with R on a panel of 30 firms over four years: CCR, BCC and the other returns to scale in both directions, slacks and super-efficiency (package `Benchmarking`), SBM and super-SBM with and without undesirable outputs in three orientations and the directional distance function (linear programmes solved with `lpSolve`), the Malmquist and Malmquist–Luenberger indexes, Tobit (`AER`), truncated regression, stochastic frontiers (`frontier`) and the bootstrap. Scores agree to 6 digits. The six-unit example of Tone (2001, 2002) is included.
-
-## FAQ
-
-**Is Effismith a free alternative to DEAP and MaxDEA?** For the models above, yes. Network DEA, window analysis, cost efficiency and metafrontiers are not available yet.
-
-**Do I get the same numbers as DEAP 2.1?** The CRS, VRS and scale efficiency models and the Malmquist index are the same ones, so scores should agree; Effismith was checked against R, not against DEAP itself. Slacks can differ when several solutions are equally good, because DEAP uses a multi-stage method.
-
-**Why is there no super-efficiency score for one unit?** With variable returns to scale no combination of the others may be able to match it. This is a known property of the model; Effismith says so. Constant returns to scale or SBM avoid it.
-
-**Can inputs or outputs be negative?** No. Use another indicator, or shift the variable and say so in the paper.
-
-**How many units do I need?** The *Data* page tells you when there are too few for your indicators.
-
-**What do stars in the second stage mean?** \* p < .10, \*\* p < .05, \*\*\* p < .01, as is usual in economics.
-
-**Can I cite it?** See [CITATION.cff](CITATION.cff).
-
-## Run from source
-
-Node.js 22.18 or later:
+Node.js 22.18 or newer.
 
 ```bash
 git clone https://github.com/will21133/effismith.git
-cd effismith
-npm install
-npm run app
+cd effismith && npm install
+npm run app     # opens in your browser
+npm test
 ```
 
-`npm test` runs the tests. `npm run desktop` builds the Mac app, `npm run desktop:win` the Windows installer (Rust needed). The engine is in `core/` (TypeScript, no dependencies), the local service in `app/`, the MCP server in `mcp/`, the interface in `web/`.
+## How it was made
+
+I am a student and wrote this with a lot of help from AI coding tools; the commit history shows it. The scores are tested against R rather than taken on trust.
 
 ## Related tools
 
@@ -121,4 +93,4 @@ From the same author, all free and open source ([website](https://will21133.gith
 
 ## Licence
 
-GPL-3.0-or-later.
+GPL-3.0-or-later. To cite Effismith, use the [citation file](CITATION.cff).
