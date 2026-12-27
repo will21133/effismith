@@ -1,10 +1,12 @@
 // Start page: projects on this computer, open a data file or project, example.
 import { useEffect, useRef, useState } from 'react';
-import { FolderOpen, Plus, FileUp, Sparkles, MoreHorizontal, BookOpen, Languages } from 'lucide-react';
+import { FolderOpen, Plus, FileUp, MoreHorizontal, BookOpen, Languages, Plug } from 'lucide-react';
 import { api, fileBase64, type ProjectInfo } from './api.ts';
 import { t, errText, getLang, setLang, useLang, L, fmtDate } from './i18n.ts';
 import { Confirm, Menu, toast } from './ui.tsx';
 import { AIDialog, Logo } from './dialogs.tsx';
+import exampleEn from './images/example-en.png';
+import exampleZh from './images/example-zh.png';
 
 export function Home({ onOpen }: { onOpen: (id: string) => void }) {
   useLang();
@@ -40,16 +42,16 @@ export function Home({ onOpen }: { onOpen: (id: string) => void }) {
         <Logo />
         <span className="spacer" />
         <button type="button" className="btn ghost" onClick={() => setDialog('ai')}>
-          <Sparkles size={14} /> {L('Connect AI', '连接 AI')}
+          <Plug size={14} /> {L('Connect AI', '连接 AI')}
         </button>
         <button type="button" className="btn ghost" title={L('Language', '语言')} onClick={() => setLang(getLang() === 'zh' ? 'en' : 'zh')}>
           <Languages size={14} /> {getLang() === 'zh' ? 'English' : '中文'}
         </button>
       </header>
-      <main className="home-main">
+      <main className={`home-main${list?.length === 0 ? ' first' : ''}`}>
         <div className="home-intro">
-          <h1>{L('Who does most with what they have?', '谁用同样的投入做得最好？')}</h1>
-          <p className="muted">{L('Data envelopment analysis (DEA) compares firms, banks, provinces or schools by what they use and what they achieve: scores, targets, productivity over time, and the reasons behind them.', '数据包络分析（DEA）按投入和产出比较企业、银行、省份或学校：给出效率得分、改进目标、生产率变化和背后的原因。')}</p>
+          <h1>{L('Data envelopment analysis', '数据包络分析（DEA）')}</h1>
+          <p className="muted">{L('Compares firms, banks, regions or schools by what they use and what they achieve. Gives scores, targets for each unit, and how productivity changed over the years.', '按投入和产出比较企业、银行、地区或学校，给出效率得分、每个单元的改进目标，以及历年的生产率变化。')}</p>
           <div className="home-actions">
             <button type="button" className="btn primary" onClick={create}>
               <Plus size={14} /> {L('New project', '新建项目')}
@@ -83,12 +85,18 @@ export function Home({ onOpen }: { onOpen: (id: string) => void }) {
           </div>
           <p className="muted small">{L('Your data: one row per unit, or per unit and year, as Excel, CSV or SPSS.', '数据格式：每行一个单元，或每行一个单元的一年数据；支持 Excel、CSV、SPSS。')}</p>
         </div>
+        {list?.length === 0 ? (
+          <figure className="home-example">
+            <button type="button" onClick={() => void api.example(getLang()).then((r) => onOpen(r.id), (e) => toast(errText(e), 'error'))}>
+              <img src={getLang() === 'zh' ? exampleZh : exampleEn} width={948} height={798} alt="" />
+              <span>{getLang() === 'zh' ? '示例：22 家公交公司，四年数据。点图片打开。' : 'Example: 22 bus companies over four years. Click to open it.'}</span>
+            </button>
+          </figure>
+        ) : (
         <section className="home-list">
           <h2>{L('Projects', '项目')}</h2>
           {list === null ? (
             <p className="muted">{L('Loading…', '载入中…')}</p>
-          ) : list.length === 0 ? (
-            <p className="muted empty">{L('No projects yet. Start one, or try the example.', '还没有项目。新建一个，或试试示例。')}</p>
           ) : (
             <ul className="project-cards">
               {list.map((p) => (
@@ -122,6 +130,7 @@ export function Home({ onOpen }: { onOpen: (id: string) => void }) {
             <FolderOpen size={12} /> {L('Open the projects folder', '打开项目文件夹')}
           </button>
         </section>
+        )}
       </main>
       {dialog === 'ai' && <AIDialog onClose={() => setDialog(null)} />}
       {dialog && typeof dialog === 'object' && 'del' in dialog && (
