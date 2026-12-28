@@ -1,4 +1,4 @@
-# Effismith
+# Effismith：DEA 数据包络分析
 
 哪些银行、医院、学校或地区用同样的投入做得更多？其他单位能向它们学什么？这就是数据包络分析（DEA）。Effismith 用一张表格就能算，免费，Mac 和 Windows 都能用。
 

@@ -1,4 +1,4 @@
-# Effismith
+# Effismith: data envelopment analysis (DEA)
 
 Which banks, hospitals, schools or regions do most with what they have, and what could the others learn from them? That is data envelopment analysis (DEA). Effismith does it from a spreadsheet, for free, on Mac and Windows.
 
