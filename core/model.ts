@@ -1,7 +1,7 @@
 // Project format of Effismith (.effismith, JSON) and the changes that can be applied to it.
 import { z } from 'zod';
 
-export const APP_VERSION = '0.1.4';
+export const APP_VERSION = '0.1.5';
 export const FILE_EXT = '.effismith';
 
 /** An error whose message is meant for the user (English and Chinese). */
