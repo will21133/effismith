@@ -1833,3 +1833,35 @@ tr:hover .icon-btn.hover,
 .edits { list-style: none; margin: 6px 0 10px; padding: 0; display: grid; gap: 5px; font-size: 12.5px; }
 .edits li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .edits .input { width: 300px; }
+
+/* ---------- Version and updates ---------- */
+.update-note {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  font-size: 12px;
+  opacity: 0.85;
+}
+.update-note button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.update-note .update-new {
+  font-weight: 600;
+}
+.update-note label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.update-foot {
+  padding: 16px 24px 20px;
+  text-align: center;
+}
