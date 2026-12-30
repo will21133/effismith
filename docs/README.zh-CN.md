@@ -2,7 +2,7 @@
 
 哪些银行、医院、学校或地区用同样的投入做得更多？其他单位能向它们学什么？这就是数据包络分析（DEA）。Effismith 用一张表格就能算，免费，Mac 和 Windows 都能用。
 
-[**下载**](https://github.com/will21133/effismith/releases/latest) · [English](../README.md)
+[**在线使用**](https://will21133.github.io/effismith/online/?lang=zh) · [**下载**](https://github.com/will21133/effismith/releases/latest) · [English](../README.md)
 
 ![设置各列的角色、公交公司的效率得分、某家公司可以怎么改进、生产率变化，以及论文用的文字](images/demo-zh.gif)
 

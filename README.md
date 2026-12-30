@@ -2,7 +2,7 @@
 
 Which banks, hospitals, schools or regions do most with what they have, and what could the others learn from them? That is data envelopment analysis (DEA). Effismith does it from a spreadsheet, for free, on Mac and Windows.
 
-[**Download**](https://github.com/will21133/effismith/releases/latest) · [中文](docs/README.zh-CN.md)
+[**Use it in the browser**](https://will21133.github.io/effismith/online/) · [**Download**](https://github.com/will21133/effismith/releases/latest) · [中文](docs/README.zh-CN.md)
 
 ![Roles of the columns, efficiency scores of bus companies, what one of them could improve, productivity over time, and text for a paper](docs/images/demo.gif)
 

@@ -12,6 +12,7 @@ import { DataPage } from './DataPage.tsx';
 import { EfficiencyPage, EnvPage, ReportPage, TimePage, UnitsPage } from './ResultPages.tsx';
 import { reportFigures } from './figures.tsx';
 import { run } from './compute.ts';
+import { DesktopLink, ONLINE } from './online.tsx';
 
 export type Step = 'data' | 'efficiency' | 'units' | 'time' | 'env' | 'report';
 
@@ -161,9 +162,9 @@ function Loaded({ s, onClose }: { s: ProjectState; onClose: () => void }) {
         </button>
         <span className={`save-status ${s.status}`}>{s.status === 'saving' ? L('Saving…', '保存中…') : s.status === 'error' ? t('saveFailed') : L('Saved', '已保存')}</span>
         <span className="spacer" />
-        <button type="button" className="btn ghost" onClick={() => dialog(<AIDialog onClose={() => dialog(null)} />)}>
+        {ONLINE ? <DesktopLink app="effismith" className="btn ghost" size={14} /> : (<button type="button" className="btn ghost" onClick={() => dialog(<AIDialog onClose={() => dialog(null)} />)}>
           <Plug size={14} /> {L('Connect AI', '连接 AI')}
-        </button>
+        </button>)}
         <Menu
           align="right"
           trigger={(open) => (
